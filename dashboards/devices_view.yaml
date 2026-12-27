@@ -19,12 +19,13 @@ views:
         {%- set since = (now() - timedelta(hours=24)).isoformat() -%}
         {%- set IC = {"aircon upstairs": "mdi:air-conditioner", "aircon downstairs": "mdi:air-conditioner", "downstairs fridge": "mdi:fridge-outline", "fridge": "mdi:fridge", "outdoor fridge": "mdi:fridge-variant", "freezer": "mdi:fridge-industrial", "pool chlorinator": "mdi:pool", "pool heat pump": "mdi:heat-pump", "pool robot": "mdi:robot-vacuum", "pool solar": "mdi:solar-power", "tesla": "mdi:car-electric", "tv downstairs": "mdi:television", "tv upstairs": "mdi:television", "coffee machine": "mdi:coffee-maker", "desk": "mdi:desk", "office": "mdi:desk", "air fryer": "mdi:pot-steam", "toaster & air fryer": "mdi:toaster", "dryer": "mdi:tumble-dryer", "dishwasher": "mdi:dishwasher", "dryer 2": "mdi:tumble-dryer", "heat lamp": "mdi:heat-wave", "hot water dispenser": "mdi:kettle-steam", "juicer": "mdi:fruit-citrus", "laundry pump": "mdi:pump", "microwave": "mdi:microwave", "toaster": "mdi:toaster", "towel heater": "mdi:radiator", "washing machine": "mdi:washing-machine", "hot water": "mdi:water-boiler", "iron": "mdi:iron", "kettle": "mdi:kettle", "garage door": "mdi:garage-variant", "oven": "mdi:stove", "sonos": "mdi:speaker"} -%}
         {%- set rows = namespace(l=[]) -%}
+        {%- set DEV = state_attr(S, 'devices') or [] -%}
         {%- for m in state_attr(S, 'metered') or [] if m.phase == 'A' -%}
           {%- set rows.l = rows.l + [{'n': m.name, 'w': (states(m.entity) | float(0) | abs) | round(0) | int, 't': 'plug', 'e': m.entity}] -%}
         {%- endfor -%}
         {%- for e in states.sensor | selectattr('attributes.detected', 'defined') | selectattr('attributes.detected', 'eq', true)
                | selectattr('attributes.phase', 'eq', 'A') -%}
-          {%- set rows.l = rows.l + [{'n': e.attributes.friendly_name | replace(' power', ''), 'w': e.state | float(0) | round(0) | int, 't': 'detected', 'e': e.entity_id, 's': e.attributes.on_since, 'l': e.attributes.longer_than_usual}] -%}
+          {%- set rows.l = rows.l + [{'n': e.attributes.friendly_name | replace(' power', ''), 'w': e.state | float(0) | round(0) | int, 't': 'detected', 'e': e.entity_id, 's': e.attributes.get('on_since'), 'l': e.attributes.get('longer_than_usual')}] -%}
         {%- endfor -%}
         {%- set unk = (state_attr('sensor.appliance_unknown_now', 'loads') or {}).get('A', []) -%}
         {%- set uk = namespace(t=0) -%}
@@ -36,10 +37,10 @@ views:
         {%- set bg = (bgs | int(0)) if bgs is not none else 0 -%}
 
         ### Phase A · {{ states('sensor.phase_a_load') | float(0) | round(0) | int }} W
-        | | Device | Now |
-        |:-:|:--|--:|
+        | | Device | Type | Now |
+        |:-:|:--|:--|--:|
         {%- for r in (rows.l | sort(attribute='n', case_sensitive=false)) + [{'n': ('Background (always-on, unsorted)' if bgs is not none else '⚠ Detector not running'), 'w': bg, 't': 'other', 'e': 'sensor.phase_a_untracked'}] %}
-        | <ha-icon icon="{{ 'mdi:help-circle-outline' if r.t == 'unknown' else ('mdi:home-lightning-bolt-outline' if r.t == 'other' else IC.get(r.n | lower, 'mdi:power-plug')) }}"></ha-icon> | [{{ ('**' ~ r.n ~ '**') if r.w > 0 else r.n }}](/lovelace-test/devices?more-info-entity-id={{ r.e }}){{ ' *(detected)*' if r.t == 'detected' }}{{ ' · on since ' ~ r.get('s') if r.get('s') }}{{ ' · ⚠ **longer than usual**' if r.get('l') }} | {{ (r.w ~ ' W') if r.w > 0 else '' }} |
+        | <ha-icon icon="{{ 'mdi:help-circle-outline' if r.t == 'unknown' else ('mdi:home-lightning-bolt-outline' if r.t == 'other' else IC.get(r.n | lower, 'mdi:power-plug')) }}"></ha-icon> | {{ '🟢 ' if r.w >= 10 and r.t != 'other' }}[{{ ('**' ~ r.n ~ '**') if r.w > 0 else r.n }}](/lovelace-test/devices?more-info-entity-id={{ r.e }}){{ ' *(detected)*' if r.t == 'detected' }}{{ ' · on since ' ~ r.get('s') if r.get('s') }}{{ ' · ⚠ **longer than usual**' if r.get('l') }} | {{ ((DEV | selectattr('name', 'eq', r.n) | map(attribute='kind') | first | default('', true)) or '—') if r.t in ['plug', 'detected'] else '' }} | {{ (r.w ~ ' W') if r.w > 0 else '' }} |
         {%- endfor %}
       grid_options:
         columns: full
@@ -51,12 +52,13 @@ views:
         {%- set since = (now() - timedelta(hours=24)).isoformat() -%}
         {%- set IC = {"aircon upstairs": "mdi:air-conditioner", "aircon downstairs": "mdi:air-conditioner", "downstairs fridge": "mdi:fridge-outline", "fridge": "mdi:fridge", "outdoor fridge": "mdi:fridge-variant", "freezer": "mdi:fridge-industrial", "pool chlorinator": "mdi:pool", "pool heat pump": "mdi:heat-pump", "pool robot": "mdi:robot-vacuum", "pool solar": "mdi:solar-power", "tesla": "mdi:car-electric", "tv downstairs": "mdi:television", "tv upstairs": "mdi:television", "coffee machine": "mdi:coffee-maker", "desk": "mdi:desk", "office": "mdi:desk", "air fryer": "mdi:pot-steam", "toaster & air fryer": "mdi:toaster", "dryer": "mdi:tumble-dryer", "dishwasher": "mdi:dishwasher", "dryer 2": "mdi:tumble-dryer", "heat lamp": "mdi:heat-wave", "hot water dispenser": "mdi:kettle-steam", "juicer": "mdi:fruit-citrus", "laundry pump": "mdi:pump", "microwave": "mdi:microwave", "toaster": "mdi:toaster", "towel heater": "mdi:radiator", "washing machine": "mdi:washing-machine", "hot water": "mdi:water-boiler", "iron": "mdi:iron", "kettle": "mdi:kettle", "garage door": "mdi:garage-variant", "oven": "mdi:stove", "sonos": "mdi:speaker"} -%}
         {%- set rows = namespace(l=[]) -%}
+        {%- set DEV = state_attr(S, 'devices') or [] -%}
         {%- for m in state_attr(S, 'metered') or [] if m.phase == 'B' -%}
           {%- set rows.l = rows.l + [{'n': m.name, 'w': (states(m.entity) | float(0) | abs) | round(0) | int, 't': 'plug', 'e': m.entity}] -%}
         {%- endfor -%}
         {%- for e in states.sensor | selectattr('attributes.detected', 'defined') | selectattr('attributes.detected', 'eq', true)
                | selectattr('attributes.phase', 'eq', 'B') -%}
-          {%- set rows.l = rows.l + [{'n': e.attributes.friendly_name | replace(' power', ''), 'w': e.state | float(0) | round(0) | int, 't': 'detected', 'e': e.entity_id, 's': e.attributes.on_since, 'l': e.attributes.longer_than_usual}] -%}
+          {%- set rows.l = rows.l + [{'n': e.attributes.friendly_name | replace(' power', ''), 'w': e.state | float(0) | round(0) | int, 't': 'detected', 'e': e.entity_id, 's': e.attributes.get('on_since'), 'l': e.attributes.get('longer_than_usual')}] -%}
         {%- endfor -%}
         {%- set unk = (state_attr('sensor.appliance_unknown_now', 'loads') or {}).get('B', []) -%}
         {%- set uk = namespace(t=0) -%}
@@ -68,10 +70,10 @@ views:
         {%- set bg = (bgs | int(0)) if bgs is not none else 0 -%}
 
         ### Phase B · {{ states('sensor.phase_b_load') | float(0) | round(0) | int }} W
-        | | Device | Now |
-        |:-:|:--|--:|
+        | | Device | Type | Now |
+        |:-:|:--|:--|--:|
         {%- for r in (rows.l | sort(attribute='n', case_sensitive=false)) + [{'n': ('Background (always-on, unsorted)' if bgs is not none else '⚠ Detector not running'), 'w': bg, 't': 'other', 'e': 'sensor.phase_b_untracked'}] %}
-        | <ha-icon icon="{{ 'mdi:help-circle-outline' if r.t == 'unknown' else ('mdi:home-lightning-bolt-outline' if r.t == 'other' else IC.get(r.n | lower, 'mdi:power-plug')) }}"></ha-icon> | [{{ ('**' ~ r.n ~ '**') if r.w > 0 else r.n }}](/lovelace-test/devices?more-info-entity-id={{ r.e }}){{ ' *(detected)*' if r.t == 'detected' }}{{ ' · on since ' ~ r.get('s') if r.get('s') }}{{ ' · ⚠ **longer than usual**' if r.get('l') }} | {{ (r.w ~ ' W') if r.w > 0 else '' }} |
+        | <ha-icon icon="{{ 'mdi:help-circle-outline' if r.t == 'unknown' else ('mdi:home-lightning-bolt-outline' if r.t == 'other' else IC.get(r.n | lower, 'mdi:power-plug')) }}"></ha-icon> | {{ '🟢 ' if r.w >= 10 and r.t != 'other' }}[{{ ('**' ~ r.n ~ '**') if r.w > 0 else r.n }}](/lovelace-test/devices?more-info-entity-id={{ r.e }}){{ ' *(detected)*' if r.t == 'detected' }}{{ ' · on since ' ~ r.get('s') if r.get('s') }}{{ ' · ⚠ **longer than usual**' if r.get('l') }} | {{ ((DEV | selectattr('name', 'eq', r.n) | map(attribute='kind') | first | default('', true)) or '—') if r.t in ['plug', 'detected'] else '' }} | {{ (r.w ~ ' W') if r.w > 0 else '' }} |
         {%- endfor %}
       grid_options:
         columns: full
@@ -83,12 +85,13 @@ views:
         {%- set since = (now() - timedelta(hours=24)).isoformat() -%}
         {%- set IC = {"aircon upstairs": "mdi:air-conditioner", "aircon downstairs": "mdi:air-conditioner", "downstairs fridge": "mdi:fridge-outline", "fridge": "mdi:fridge", "outdoor fridge": "mdi:fridge-variant", "freezer": "mdi:fridge-industrial", "pool chlorinator": "mdi:pool", "pool heat pump": "mdi:heat-pump", "pool robot": "mdi:robot-vacuum", "pool solar": "mdi:solar-power", "tesla": "mdi:car-electric", "tv downstairs": "mdi:television", "tv upstairs": "mdi:television", "coffee machine": "mdi:coffee-maker", "desk": "mdi:desk", "office": "mdi:desk", "air fryer": "mdi:pot-steam", "toaster & air fryer": "mdi:toaster", "dryer": "mdi:tumble-dryer", "dishwasher": "mdi:dishwasher", "dryer 2": "mdi:tumble-dryer", "heat lamp": "mdi:heat-wave", "hot water dispenser": "mdi:kettle-steam", "juicer": "mdi:fruit-citrus", "laundry pump": "mdi:pump", "microwave": "mdi:microwave", "toaster": "mdi:toaster", "towel heater": "mdi:radiator", "washing machine": "mdi:washing-machine", "hot water": "mdi:water-boiler", "iron": "mdi:iron", "kettle": "mdi:kettle", "garage door": "mdi:garage-variant", "oven": "mdi:stove", "sonos": "mdi:speaker"} -%}
         {%- set rows = namespace(l=[]) -%}
+        {%- set DEV = state_attr(S, 'devices') or [] -%}
         {%- for m in state_attr(S, 'metered') or [] if m.phase == 'C' -%}
           {%- set rows.l = rows.l + [{'n': m.name, 'w': (states(m.entity) | float(0) | abs) | round(0) | int, 't': 'plug', 'e': m.entity}] -%}
         {%- endfor -%}
         {%- for e in states.sensor | selectattr('attributes.detected', 'defined') | selectattr('attributes.detected', 'eq', true)
                | selectattr('attributes.phase', 'eq', 'C') -%}
-          {%- set rows.l = rows.l + [{'n': e.attributes.friendly_name | replace(' power', ''), 'w': e.state | float(0) | round(0) | int, 't': 'detected', 'e': e.entity_id, 's': e.attributes.on_since, 'l': e.attributes.longer_than_usual}] -%}
+          {%- set rows.l = rows.l + [{'n': e.attributes.friendly_name | replace(' power', ''), 'w': e.state | float(0) | round(0) | int, 't': 'detected', 'e': e.entity_id, 's': e.attributes.get('on_since'), 'l': e.attributes.get('longer_than_usual')}] -%}
         {%- endfor -%}
         {%- set unk = (state_attr('sensor.appliance_unknown_now', 'loads') or {}).get('C', []) -%}
         {%- set uk = namespace(t=0) -%}
@@ -100,16 +103,15 @@ views:
         {%- set bg = (bgs | int(0)) if bgs is not none else 0 -%}
 
         ### Phase C · {{ states('sensor.phase_c_load') | float(0) | round(0) | int }} W
-        | | Device | Now |
-        |:-:|:--|--:|
+        | | Device | Type | Now |
+        |:-:|:--|:--|--:|
         {%- for r in (rows.l | sort(attribute='n', case_sensitive=false)) + [{'n': ('Background (always-on, unsorted)' if bgs is not none else '⚠ Detector not running'), 'w': bg, 't': 'other', 'e': 'sensor.phase_c_untracked'}] %}
-        | <ha-icon icon="{{ 'mdi:help-circle-outline' if r.t == 'unknown' else ('mdi:home-lightning-bolt-outline' if r.t == 'other' else IC.get(r.n | lower, 'mdi:power-plug')) }}"></ha-icon> | [{{ ('**' ~ r.n ~ '**') if r.w > 0 else r.n }}](/lovelace-test/devices?more-info-entity-id={{ r.e }}){{ ' *(detected)*' if r.t == 'detected' }}{{ ' · on since ' ~ r.get('s') if r.get('s') }}{{ ' · ⚠ **longer than usual**' if r.get('l') }} | {{ (r.w ~ ' W') if r.w > 0 else '' }} |
+        | <ha-icon icon="{{ 'mdi:help-circle-outline' if r.t == 'unknown' else ('mdi:home-lightning-bolt-outline' if r.t == 'other' else IC.get(r.n | lower, 'mdi:power-plug')) }}"></ha-icon> | {{ '🟢 ' if r.w >= 10 and r.t != 'other' }}[{{ ('**' ~ r.n ~ '**') if r.w > 0 else r.n }}](/lovelace-test/devices?more-info-entity-id={{ r.e }}){{ ' *(detected)*' if r.t == 'detected' }}{{ ' · on since ' ~ r.get('s') if r.get('s') }}{{ ' · ⚠ **longer than usual**' if r.get('l') }} | {{ ((DEV | selectattr('name', 'eq', r.n) | map(attribute='kind') | first | default('', true)) or '—') if r.t in ['plug', 'detected'] else '' }} | {{ (r.w ~ ' W') if r.w > 0 else '' }} |
         {%- endfor %}
       grid_options:
         columns: full
     - type: markdown
-      content: Devices without *(detected)* are measured by their own plug; *(detected)* ones are recognised from the phase readings. ❔ = something switched on that isn't recognised yet. Background is the
-        always-on load left over on that phase. Tap a name for its graph; "Show more" in the pop-up opens the full history.
+      content: 'Devices without *(detected)* are measured by their own plug; *(detected)* ones are recognised from the phase readings. ❔ = something switched on that isn''t recognised yet. Background is the always-on load left over on that phase. Tap a name for its graph; "Show more" in the pop-up opens the full history. Type comes from the reactive power that came with each switch-on: **resistive** (heaters, and inverter-driven motors with power-factor correction), **motor** (plain induction motors such as fridge compressors) or **electronic**. Plug-metered devices show — . 🟢 = running now (10 W or more).'
       grid_options:
         columns: full
   - type: grid

@@ -3,6 +3,31 @@
 The detector was built and tested live over a few days in November 2026. Each step was a response to a real
 mistake in the house. See docs/LEARNINGS.md for why.
 
+## 2026-12-28: type labels, Type column, running dot, blank phase card
+- Type labels renamed: "heater-type" -> **resistive**, "motor-type" -> **motor** (electronic and mixed unchanged).
+  The old name misled: a power factor near 1 also means an inverter drive with power-factor correction, so a
+  variable-speed pool pump, a microwave or a laundry pump showed as "heater-type". Display only; `kind()` is
+  recomputed on every update and never stored or compared.
+- Devices view: a phase table could render blank in the dashboard. The frontend renders markdown templates in
+  strict mode, and a detected device without `on_since` / `longer_than_usual` raised an error on first render.
+  Both are now read with `.get()`.
+- Devices view: new **Type** column (the detector's measured type for detected devices; plug-metered devices
+  show -), and a green dot beside anything drawing 10 W or more.
+
+## 2026-12-26: big steps that the fast readings confirm are taken at once
+- A dehydrator (745 W, ~70 s bursts every ~4 min) was named ~12-15 s after each burst started and shown for
+  ~12-15 s after it ended, because a step needed three 5 s ticks (median of 3, then 2 agreeing). Meanwhile its
+  watts showed as Phase B untracked (and as negative untracked after each burst).
+- Now the fast pulse watcher (every reading, 1-2 s apart) hands a jump of 250 W+ to the engine once it has held
+  steady for 3 s or more, and the next tick takes it (engine: `Phase.fastok`, `Phase._fits`). Only for a step that
+  means something on its own: a known device's level switching on, or something shown as on switching off.
+- Replay of 26 Dec 07:00-18:45, old vs new: readings and devices more than 300 W apart for 83 -> 24 Wh on the
+  dehydrator's evening, 832 -> 486 Wh on phase B all day, 198 -> 123 Wh on A, 104 -> 67 Wh on C, with the same
+  devices named. Two simpler versions were rejected on that replay: two agreeing fast readings let switching
+  transients through (31 one-tick "unknowns" on phase C), and without the "means something" rule a few-second dip
+  in the heat pump's draw became an "unexplained drop" and a made-up 2-hour pool pump run.
+- The replay tools feed no fast readings and are unchanged.
+
 ## 2026-12-26: plug fallback - a device keeps its name when its plug drops off WiFi
 - **`fallback: true`** on a plug (optional **`fallback_watts`**): the pool heat pump's Sonoff went "unavailable"
   while the heat pump kept running, so its 2.9 kW landed in phase A as an "unknown, heater-type" load and

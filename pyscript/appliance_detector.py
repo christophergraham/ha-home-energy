@@ -33,16 +33,17 @@ MIN_RUNS = 3        # runs before a candidate is shown
 
 
 def kind(p, q):
-    """Heater-type / motor-type / electronic from the reactive power that came with a step."""
+    """Resistive-or-inverter / induction motor / electronic from the reactive power that came with a step.
+    Power factor near 1 = resistive heating OR an inverter drive with PFC (variable-speed pool pump, microwave)."""
     if q is None or p <= 0:
         return ""
     r = q / p
     if r <= -0.15:
         return "electronic"
     if abs(r) < 0.15:
-        return "heater-type"
+        return "resistive"
     if r >= 0.3:
-        return "motor-type"
+        return "motor"
     return "mixed"
 
 
@@ -341,6 +342,7 @@ class Phase:
         self.unknown = []
         self.last_off = {}
         self.hold = False      # a short pulse is being tracked from the fast readings: don't step on it
+        self.fastok = None     # [sign, step] the fast readings already confirmed (a big, steady jump): take it at once
 
     # ---- short pulses (microwave defrost, coffee machine) seen in the fast readings between ticks ----
     def pulse_match(self, w, t=0):
@@ -993,6 +995,31 @@ class Phase:
         self.hyps = out
         self._sync()
 
+    def _fits(self, d):
+        """Does a step of d W match a known device on this phase switching on (d > 0), or something the shown
+        explanation has on switching off (d < 0)?"""
+        if not self.hyps:
+            return False
+        h = self.hyps[0]
+        devs = self.lib.devices
+        if d > 0:
+            for k in devs:
+                dv = devs[k]
+                if dv["ph"] != self.ph or dv.get("hidden") or dv.get("burst") or k in h.on:
+                    continue
+                for lv in dv["levels"]:
+                    if abs(d - lv) <= tol(lv):
+                        return True
+            return False
+        for k in h.on:
+            p = h.on[k]["p"]
+            if abs(p + d) <= tol(p):
+                return True
+        for u in h.unknown:
+            if abs(u["p"] + d) <= tol(u["p"]):
+                return True
+        return False
+
     def refit(self, t, why):
         self.collapse()
 
@@ -1097,6 +1124,7 @@ class Phase:
         d = v - self.level
         if abs(d) < NOISE:
             self.pend = None
+            self.fastok = None
             self.level += 0.1 * d
         else:
             sign = 1 if d > 0 else -1
@@ -1105,7 +1133,17 @@ class Phase:
             else:
                 self.pend = [sign, d, 1, t]
             need = 2 if abs(d) >= 250 else 3
+            # 26 Dec 2026: the fast readings (every 1-2 s) already saw this jump hold steady, so the 5 s ticks don't
+            # need to confirm it again. A dehydrator's 70 s bursts were named ~15 s late, its 750 W shown as
+            # untracked for a fifth of every burst (and again as negative untracked after each one).
+            # Only for a step that means something on its own: a known device's level switching on, or something
+            # shown as on switching off. A few-second dip in a heat pump's draw (replay: "unexplained drop 898 W",
+            # then a made-up pool pump run) still waits for the ticks to confirm it.
+            fo = self.fastok
+            if fo is not None and fo[0] == sign and abs(d - fo[1]) < max(80, 0.15 * abs(d)) and self._fits(d):
+                need = 1
             if self.pend[2] >= need:
+                self.fastok = None
                 step = self.pend[1]
                 qa = self._qmed(self.pend[3] - 30, self.pend[3] - 6)
                 qb = self._qmed(t - 6, t)
@@ -1371,7 +1409,7 @@ def _watch_plugs():
 # ---- plug fallback ("fallback: true" on a plug) ----
 # A plug that drops off WiFi reads "unavailable", the phase-maths templates count it as 0 W, and its device's watts
 # land in the phase's unmetered load: the engine sees an unexplained step about the size of the plug's last
-# reading (the pool heat pump's Sonoff: "unknown 2918 W, heater-type" the minute it went offline). While the plug
+# reading (the pool heat pump's Sonoff: "unknown 2918 W, resistive" the minute it went offline). While the plug
 # is offline that unknown - and any later one the same size on that phase, as the device cycles - is put down to
 # the plug's device: shown as sensor.<plug>_fallback (detected: true, so phase X untracked takes it off and the
 # house untracked template subtracts it) and never learned as a new device.
@@ -2027,6 +2065,41 @@ def appliance_pulse_watch(var_name=None, value=None):
     pu, e = P.pulse(G["pulse"].get(ph), t, x)
     G["pulse"][ph] = pu
     _pulse_event(P, e, t, x)
+    try:
+        _fast_step(P, ph, t, x)
+    except Exception as ex:
+        log.warning("appliance detector fast step failed: %s" % ex)
+
+
+FAST = {}
+
+
+def _fast_step(P, ph, t, x):
+    """A big jump (250 W+, on or off) that the fast readings hold steady for 3 s or more is real, not a half-updated
+    reading or a switching transient: hand it to the engine and mark the step confirmed, so the next 5 s tick takes
+    it instead of waiting for two more. Short pulses are left to the pulse tracker (it holds the engine while it
+    has one). Replay of 26 Dec: two agreeing readings were not enough (one-tick 'unknowns' on phase C)."""
+    if P.hold or P.level is None or not P.hyps:
+        FAST.pop(ph, None)
+        return
+    d = x - P.level
+    if abs(d) < 250:
+        FAST.pop(ph, None)
+        return
+    run = FAST.get(ph)
+    if run is None or t - run[2] > 4 or abs(x - run[1]) >= max(80, 0.10 * abs(d)):
+        FAST[ph] = [t, x, t, 1]
+        return
+    run[2] = t
+    run[3] += 1
+    if run[3] < 3 or t - run[0] < 3:
+        return
+    sign = 1 if d > 0 else -1
+    fo = P.fastok
+    if fo is not None and fo[0] == sign and abs(d - fo[1]) < max(80, 0.15 * abs(d)):
+        return            # already handed over for this jump
+    P.fastok = [sign, d]
+    P.buf = (P.buf + [x])[-3:]
 
 
 def _pulse_event(P, e, t, x):
