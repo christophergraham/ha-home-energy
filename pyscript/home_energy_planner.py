@@ -11,6 +11,7 @@ Every 5 minutes it publishes sensor.energy_forecast:
               low_soc, low_time, runout_time,
               sell_floor_soc (the battery level that keeps tonight's need, margin and reserve: what is above it can be sold;
               none while there is no margin yet), soc_6pm, free_import_kwh (rest of the next free window),
+              window_rest (inside the free window: kWh still to be drawn, without battery charging: other, tesla, hot_water),
               night_use_kwh (everyday house use 9pm to the free window, without tank, pool and car), night_used_kwh (of that, so far), night_solar_kwh,
               free_used_kwh / free_total_kwh (today's free window so far / projected), need_parts (kWh to the next free
               window by part), hours (next 24 h: time, house, solar, battery %, grid), updated, error
@@ -119,6 +120,7 @@ def _work(rows, cfg, now, soc, states, sol_live, sol_log):
     fc["night"] = dict(live, locked=nights.get(tonight.isoformat(), {}).get("f"), last=done[-1] if done else None,
                        avg7=avg(7), avg30=avg(30), nights=[list(x) for x in done[-60:]])
     n = (int(D.c["free"][0]) - now.hour) % 24 or 24
+    fc["window_rest"] = F.window_rest(fc, now, D.c)
     fc["need_parts"] = {k: round(sum(v[:n]), 1) for k, v in fc.pop("parts").items()}
     fc["margin_kwh"] = None if m is None else round(m, 2)
     return fc
@@ -314,6 +316,7 @@ def energy_forecast_update():
             "soc_6pm": fc["soc_6pm"], "free_import_kwh": fc["free_import_kwh"],
             "free_used_kwh": round(used, 1) if used is not None else None,
             "free_total_kwh": round(used + fc["free_import_kwh"], 1) if used is not None else None,
+            "window_rest": fc["window_rest"],
             "night_use_kwh": fc["night"]["total"], "night_used_kwh": fc["night"]["used"],
             "night_solar_kwh": fc["night"]["solar"],
             "need_parts": fc["need_parts"], "hours": hours, "reserve_soc": cfg["reserve_soc"],

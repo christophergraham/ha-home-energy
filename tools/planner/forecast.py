@@ -426,6 +426,21 @@ def forecast(D, now, soc_now, states=None):
     return out
 
 
+def window_rest(fc, now, c=DEFAULTS, live=("tesla", "hot_water")):
+    """Inside the free window: kWh still to be drawn before it ends, not counting battery charging. {"other": the house
+    less solar without the `live` loads (whatever steers the window reads those itself; can be negative), and one entry
+    per live load}. None outside the window."""
+    f0, f1 = c["free"]
+    if not f0 <= now.hour < f1:
+        return None
+    n = int(f1) - now.hour
+    w = [1 - now.minute / 60.0] + [1.0] * (n - 1)
+    kwh = lambda v: sum(a * b for a, b in zip(v, w))
+    out = {k: round(kwh(fc["parts"][k]), 2) for k in live if k in fc["parts"]}
+    out["other"] = round(kwh([x["house"] - x["solar"] + c["loss_kw"] for x in fc["hours"]]) - sum(out.values()), 2)
+    return out
+
+
 def everyday(D):
     """Hourly house use that isn't a controlled load: people, aircon and hand-started runs."""
     return D.a["base"] + D.a["ac"] + sum([np.nan_to_num(D.a[k]) for k in D.c["sessions"] if k in D.a], np.zeros(D.n))

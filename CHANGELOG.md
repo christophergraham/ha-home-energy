@@ -28,6 +28,8 @@ mistake in the house. See docs/LEARNINGS.md for why.
   of its run is in the forecast at this run's own average draw. `sessions_status` can name a sensor that knows when it began.
 - `sell_floor_soc`: the battery level that keeps tonight's need, margin and reserve, for whatever sells the rest.
   `tools/planner/backtest_selling.py` tests that rule night by night.
+- `window_rest`: what the house still draws before the free window ends, for whatever steers the charging in it. Over two
+  weeks of 5-minute data it missed by about half as much as carrying the 5-minute average on to the end of the window.
 - A safety margin learnt every day from its own misses, set by `planner: nights_short_pct` (default 3). The sensor's
   state is now what can be spared after that margin.
 - Installed as `pyscript/modules/home_energy_forecast.py` (needs numpy, included in Home Assistant). The script reads
