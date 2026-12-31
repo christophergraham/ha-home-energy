@@ -94,18 +94,6 @@ def install_section(cfg):
     return ins
 
 
-def planner_text():
-    """pyscript/home_energy_planner.py with the forecast engine (tools/planner/forecast.py) copied in, each of its
-    functions compiled as plain Python (@pyscript_compile), so HA runs exactly the code the backtest checks."""
-    import re
-    glue = open(os.path.join(ROOT, "pyscript", "home_energy_planner.py"), encoding="utf-8").read().replace("\r\n", "\n")
-    eng = open(os.path.join(ROOT, "tools", "planner", "forecast.py"), encoding="utf-8").read().replace("\r\n", "\n")
-    eng = re.sub(r"^def ", "@pyscript_compile\ndef ", eng, flags=re.M)
-    a, b = "# ==== FORECAST ENGINE ====\n", "# ==== END FORECAST ENGINE ====\n"
-    i, j = glue.index(a) + len(a), glue.index(b)
-    return glue[:i] + "# copied from tools/planner/forecast.py by tools/build.py\n" + eng + "\n" + glue[j:]
-
-
 def build(config_path):
     """-> (files {path under HA's /config: text}, views [{dashboard, view}], install section)"""
     cfg = load_config(config_path)
@@ -126,7 +114,10 @@ def build(config_path):
         files["pyscript/appliance_detector.py"] = open(os.path.join(ROOT, "pyscript", "appliance_detector.py"),
                                                        encoding="utf-8").read().replace("\r\n", "\n")
     if cfg.get("planner"):
-        files["pyscript/home_energy_planner.py"] = planner_text()
+        # the script, and the forecast engine it loads (the same file the back test runs)
+        for rel, src in (("pyscript/home_energy_planner.py", ("pyscript", "home_energy_planner.py")),
+                         ("pyscript/modules/home_energy_forecast.py", ("tools", "planner", "forecast.py"))):
+            files[rel] = open(os.path.join(ROOT, *src), encoding="utf-8").read().replace("\r\n", "\n")
     # the detector reads its settings from /config/energy_monitoring.yaml
     files["energy_monitoring.yaml"] = open(config_path, encoding="utf-8").read().replace("\r\n", "\n")
 

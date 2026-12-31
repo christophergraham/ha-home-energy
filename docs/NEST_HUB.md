@@ -19,14 +19,19 @@ hours, the default) or a live-price retailer such as Amber (see [Live prices](#l
 
 | Light | When | Underneath |
 |---|---|---|
-| GO | 11am–2pm (free power), or exporting over 1.5 kW of spare solar with the battery at 95%+ (not the battery being sold), or running all the loads together would buy at most about 50c of power before 11am | "Enough battery for all of these", all ✓ |
+| GO | 11am–2pm (free power), or exporting over 1.5 kW of spare solar with the battery at 95%+ (not the battery being sold), or running all the loads together would still leave `stop_margin_kwh` at the battery's lowest point | "Enough battery for all of these", all ✓ |
 | CAUTION | Only when running everything would cost more than that: the battery lasts until 11am, but not with every load added | ✓ green for loads that fit, ✗ yellow for a load that would buy more than about 50c |
 | STOP | When the battery would have less than `stop_margin_kwh` (default 2 kWh) left at 11am, will run out, or already has | "Only 0.3 kWh spare by 11am" / "Battery runs out ~10:45am" / "Battery empty, buying from grid", all ✗ |
 
 (Times here are for the default tariff; with live prices "11am" becomes the next cheap interval: see
 [Live prices](#live-prices-amber-and-similar).)
 
-The calculation: battery energy above the reserve, minus what the house needs until the free window at 11am.
+With the planner installed (`planner:` in the config), the light uses the same forecast as everything else, `sensor.energy_forecast`: a load gets
+a tick if `stop_margin_kwh` (default 2 kWh, the forecast's usual evening miss) would still be left at the battery's lowest
+point after running it. Back test, Nov-Dec 2026: GO lights that would have emptied the battery fell from 6 to 2 at 8pm and
+4 to 1 at 9pm. The rest of this section is the fallback without a planner, and the morning (6am to 11am) simulation.
+
+The fallback calculation: battery energy above the reserve, minus what the house needs until the free window at 11am.
 The need is the night, aircon and morning estimate from a battery planner (`input_text.battery_plan_breakdown`,
 text like `night 7.8 + aircons 0.0 + morning 0.7 kWh`). Without a planner, it assumes 14 / 2 / 2 kWh.
 From 6am to 11am, `sensor.hub_battery_outlook` instead simulates the morning in 5-minute steps, every minute:

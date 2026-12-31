@@ -194,6 +194,7 @@ template:
           @MORNING_SIM@
           {%- if @FREE_FROM@ * 60 <= m < 18 * 60 -%}n/a
           {%- elif 360 <= m -%}{{ sim.out }}
+          {%- elif state_attr('sensor.energy_forecast', 'expected_spare_kwh') is number and state_attr('sensor.energy_forecast', 'updated') is not none and (now() - (state_attr('sensor.energy_forecast', 'updated') | as_datetime)).total_seconds() < 1200 -%}{{ state_attr('sensor.energy_forecast', 'runout_time') or 'ok' }}
           {%- else -%}
             {%- set h6 = ((24 * 60 - m + 360) / 60) if m >= 18 * 60 else ([0, (360 - m) / 60] | max) -%}
             {%- set h6 = [h6, 12] | min -%}

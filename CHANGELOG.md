@@ -4,6 +4,37 @@ The detector was built and tested live over a few days in November 2026. Each st
 mistake in the house. See docs/LEARNINGS.md for why.
 
 
+## 2026-12-31: a better forecast engine, replacing the first one
+- `tools/planner/forecast.py` rewritten; the first engine is gone. Each part was chosen by swapping it alone in a back
+  test (15 Sep-30 Dec): people = the recent profile blended with similar days; loads = the house's own rules, past run
+  sizes and what their controllers say (`planner: states:`); aircon = past days at the same level; solar = Solcast
+  corrected by its record here, using tomorrow's forecast from 2pm on.
+- Average miss in the battery needed, first engine -> this one: 2pm 6.9 -> 5.1 kWh, 6pm 2.6 -> 2.1, 9pm 1.7 -> 1.5,
+  midnight 1.2 -> 1.2, 6am 0.7 -> 0.7.
+- Misses are now measured at the battery's real low point (`replay()`), where a full battery stores no more solar.
+  Before, 2pm forecasts were credited with solar that couldn't be stored: the real 2pm miss is 2.8 kWh, not 5.1 (6pm on
+  is unchanged). Forecasts made inside the free window now look at the coming night, not at the battery level now.
+- `night_use_kwh`: everyday house use (people and aircon) from 9pm to the free window. The tank, pool and car are left
+  out: they only run on spare energy, so they are the planner's choice, not something to forecast.
+- `sensor.night_use_forecast` (locked at 9pm), `night_use_last_forecast`, `night_use_actual` and `night_use_miss` show
+  how that forecast performs, night by night, with history.
+- The Nest Hub light (GO / CAUTION / STOP) uses this forecast outside 6am-2pm. It had its own estimate, which left out the
+  inverter's own use and said GO while the selling plan said nothing was spare.
+- Tested and not used: plug data. Knowing tonight's dryer, washing machine and dishwasher use would cut the 6pm miss
+  2.05 -> 1.72, but the plugs' past use doesn't predict it (five methods, no gain).
+- `home_pen` (off): similar days can also match on people home (`planner: extra: people_home`). To be back tested with
+  `--set '{"home_pen": 0.3}'` once there are a few weeks of data.
+- `planner: sessions`: loads switched on by hand that then run for hours (a dehydrator: 11 h). While one is on, the rest
+  of its run is in the forecast at this run's own average draw. `sessions_status` can name a sensor that knows when it began.
+- `sell_floor_soc`: the battery level that keeps tonight's need, margin and reserve, for whatever sells the rest.
+  `tools/planner/backtest_selling.py` tests that rule night by night.
+- A safety margin learnt every day from its own misses, set by `planner: nights_short_pct` (default 3). The sensor's
+  state is now what can be spared after that margin.
+- Installed as `pyscript/modules/home_energy_forecast.py` (needs numpy, included in Home Assistant). The script reads
+  its history once and then only new hours, instead of 15 days every 5 minutes.
+- Lessons: swap one part at a time, like for like; check that an input really reaches the model before concluding it
+  makes no difference.
+
 ## 2026-12-31: one forecast for the house (sensor.energy_forecast)
 - `tools/planner/forecast.py`: house use (recent-days profile by hour, scaled live by how today is going; aircon
   carried on while running; loads running now carried on for 2 hours), solar (day forecast x recent shape, scaled
