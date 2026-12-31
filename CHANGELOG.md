@@ -4,6 +4,15 @@ The detector was built and tested live over a few days in November 2026. Each st
 mistake in the house. See docs/LEARNINGS.md for why.
 
 
+## 2026-12-31: planner groundwork - history dataset and scoreboard
+- `tools/planner/dataset.py` builds `data/planner/hours.csv` (git-ignored): one row per hour from HA's long-term
+  statistics - house, solar, battery, grid, battery %, grid import/export kWh, outdoor temperature, each load in
+  the new `planner:` config section (`loads:`, `extra:`). A year of history in about a minute.
+- `tools/planner/score.py` scores what actually happened under the tariff (`nest_hub.tariff`): daily grid bill,
+  super-export kWh, daily credit, free-window kWh against the cap, morning battery low, short nights, and the
+  selling missed with perfect hindsight; plus how far off simple night/morning forecasts are. This is the
+  benchmark the planner has to beat before it controls anything.
+
 ## 2026-12-31: grid line ignores the battery's balancing wobble
 - The Hub's grid line (`sensor.hub_grid`) flickered "Buying 0.3 kW" / "Selling 0.3 kW" while the battery was
   holding the grid at zero: it lags load changes by a second or two and the phases offset each other (one phase
