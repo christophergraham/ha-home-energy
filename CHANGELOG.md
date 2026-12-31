@@ -4,6 +4,19 @@ The detector was built and tested live over a few days in November 2026. Each st
 mistake in the house. See docs/LEARNINGS.md for why.
 
 
+## 2026-12-31: one forecast for the house (sensor.energy_forecast)
+- `tools/planner/forecast.py`: house use (recent-days profile by hour, scaled live by how today is going; aircon
+  carried on while running; loads running now carried on for 2 hours), solar (day forecast x recent shape, scaled
+  by how today is tracking) and the battery hour by hour for 24 hours under the standing rules (self-consumption,
+  free-window charging, inverter overhead `loss_kw` 0.24 kW measured from the data). Gives the morning low,
+  spare kWh, run-out time, battery at 6pm and the free window's grid kWh.
+- `tools/planner/backtest_forecast.py`: Nov-Dec 2026, each forecast from what was known at that hour. Morning low
+  within 2.4% (6am), 3.9% (midnight), 5.9% (9pm); battery at 6pm within 4.4% from 2pm; free window within 2.7 kWh
+  from noon. Need from 6pm: 3.1 kWh average error vs 3.9 for the old learner on the same 28 nights (less
+  over-forecast, same safety). Free window from noon/1pm: 1.9 kWh vs 3.6 for the old projection.
+- `pyscript/home_energy_planner.py` (installed when the config has a `planner:` section; tools/build.py copies the
+  engine in, so HA runs the backtested code) publishes `sensor.energy_forecast` every 5 minutes.
+
 ## 2026-12-31: planner groundwork - history dataset and scoreboard
 - `tools/planner/dataset.py` builds `data/planner/hours.csv` (git-ignored): one row per hour from HA's long-term
   statistics - house, solar, battery, grid, battery %, grid import/export kWh, outdoor temperature, each load in
