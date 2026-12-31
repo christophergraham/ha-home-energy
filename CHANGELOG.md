@@ -30,6 +30,8 @@ mistake in the house. See docs/LEARNINGS.md for why.
   `tools/planner/backtest_selling.py` tests that rule night by night.
 - `window_rest`: what the house still draws before the free window ends, for whatever steers the charging in it. Over two
   weeks of 5-minute data it missed by about half as much as carrying the 5-minute average on to the end of the window.
+- `sensor.hub_battery_outlook` (6-11am run-out, `close`) answers from the forecast too; its own simulation is the fallback.
+  90 mornings: the forecast missed by 0.65 kWh at 6am and 0.31 at 9am, with one false "close" from 6am to 10am.
 - A safety margin learnt every day from its own misses, set by `planner: nights_short_pct` (default 3). The sensor's
   state is now what can be spared after that margin.
 - Installed as `pyscript/modules/home_energy_forecast.py` (needs numpy, included in Home Assistant). The script reads

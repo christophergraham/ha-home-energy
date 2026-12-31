@@ -166,6 +166,7 @@ template:
           {%- endfor -%}
           {{ ns.t }}
 
+  # The one forecast (sensor.energy_forecast) answers when it is there and under 20 minutes old. The rest is the fallback:
   # 31 Dec 2026 (user): the morning run-out time is simulated minute by minute to the free window instead of
   # spreading the planner's morning kWh evenly: the house's recent base load, the scheduled morning loads
   # (nest_hub.morning_loads: pool pump, pool heat pump ...) from their usual start, and solar from the Solcast
@@ -193,8 +194,8 @@ template:
 [[FIXED]]
           @MORNING_SIM@
           {%- if @FREE_FROM@ * 60 <= m < 18 * 60 -%}n/a
-          {%- elif 360 <= m -%}{{ sim.out }}
           {%- elif state_attr('sensor.energy_forecast', 'expected_spare_kwh') is number and state_attr('sensor.energy_forecast', 'updated') is not none and (now() - (state_attr('sensor.energy_forecast', 'updated') | as_datetime)).total_seconds() < 1200 -%}{{ state_attr('sensor.energy_forecast', 'runout_time') or 'ok' }}
+          {%- elif 360 <= m -%}{{ sim.out }}
           {%- else -%}
             {%- set h6 = ((24 * 60 - m + 360) / 60) if m >= 18 * 60 else ([0, (360 - m) / 60] | max) -%}
             {%- set h6 = [h6, 12] | min -%}
@@ -223,13 +224,16 @@ template:
             {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
             {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
             @MORNING_SIM@
-            {%- if 360 <= m < @FREE_FROM@ * 60 -%}{{ sim.e | round(2) }}{%- else -%}{{ none }}{%- endif -%}
+            {%- if not 360 <= m < @FREE_FROM@ * 60 -%}{{ none }}
+            {%- elif state_attr('sensor.energy_forecast', 'expected_spare_kwh') is number and state_attr('sensor.energy_forecast', 'updated') is not none and (now() - (state_attr('sensor.energy_forecast', 'updated') | as_datetime)).total_seconds() < 1200 -%}{{ state_attr('sensor.energy_forecast', 'expected_spare_kwh') }}
+            {%- else -%}{{ sim.e | round(2) }}{%- endif -%}
           close: >-
             {%- set m = now().hour * 60 + now().minute -%}
             {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
             {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
             @MORNING_SIM@
-            {{ 360 <= m < @FREE_FROM@ * 60 and sim.e < @STOP_MARGIN@ }}
+            {%- set left = state_attr('sensor.energy_forecast', 'expected_spare_kwh') if (state_attr('sensor.energy_forecast', 'expected_spare_kwh') is number and state_attr('sensor.energy_forecast', 'updated') is not none and (now() - (state_attr('sensor.energy_forecast', 'updated') | as_datetime)).total_seconds() < 1200) else sim.e -%}
+            {{ 360 <= m < @FREE_FROM@ * 60 and left < @STOP_MARGIN@ }}
           base_kw: >-
             {%- set m = now().hour * 60 + now().minute -%}
             {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
