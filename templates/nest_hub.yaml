@@ -166,6 +166,87 @@ template:
           {%- endfor -%}
           {{ ns.t }}
 
+  # 31 Dec 2026 (user): the morning run-out time is simulated minute by minute to the free window instead of
+  # spreading the planner's morning kWh evenly: the house's recent base load, the scheduled morning loads
+  # (nest_hub.morning_loads: pool pump, pool heat pump ...) from their usual start, and solar from the Solcast
+  # forecast scaled to how today is tracking. Updated every minute. Attributes: spare_kwh (left at the free
+  # window; negative = short), close (spare under nest_hub.stop_margin_kwh: the light says STOP), base_kw,
+  # solar_ratio. pool_heatpump.yaml's 10:25 hold reads `close`.
+  - triggers:
+      - trigger: time_pattern
+        minutes: /1
+        seconds: 20
+      - trigger: homeassistant
+        event: start
+    sensor:
+      - name: Hub battery outlook
+        unique_id: hub_battery_outlook
+        icon: mdi:battery-clock
+        state: >-
+          {%- set m = now().hour * 60 + now().minute -%}
+          {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
+          {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
+          {%- set t = states('input_text.battery_plan_breakdown') -%}
+          {%- set pn = (t | regex_findall_index('night ([0-9.]+)')) | float(14) if t is search('night [0-9.]+') else 14 -%}
+          {%- set pa = (t | regex_findall_index('aircons ([0-9.]+)')) | float(2) if t is search('aircons [0-9.]+') else 2 -%}
+          {%- set pm = (t | regex_findall_index('morning ([0-9.]+)')) | float(2) if t is search('morning [0-9.]+') else 2 -%}
+[[FIXED]]
+          @MORNING_SIM@
+          {%- if @FREE_FROM@ * 60 <= m < 18 * 60 -%}n/a
+          {%- elif 360 <= m -%}{{ sim.out }}
+          {%- else -%}
+            {%- set h6 = ((24 * 60 - m + 360) / 60) if m >= 18 * 60 else ([0, (360 - m) / 60] | max) -%}
+            {%- set h6 = [h6, 12] | min -%}
+            {%- set mo = pm if (m >= 18 * 60 or m < 360) else pm * (@FREE_FROM_MIN@ - m) / @MORNING_MIN@ -%}
+            {%- set need = ((pn + pa) * h6 / 12 + mo) / 0.95 -%}
+            {%- set avail = [0, (soc - states('input_number.battery_reserve_soc') | float(10)) / 100 * cap] | max -%}
+            {%- set h11 = ((24 * 60 - m + @FREE_FROM_MIN@) / 60) if m >= 18 * 60 else (@FREE_FROM_MIN@ - m) / 60 -%}
+            {%- if avail >= need -%}ok
+            {%- else -%}{{ (now() + timedelta(hours=h11 * avail / need if need > 0 else 0)).strftime('%-I:%M%p') | lower }}{%- endif -%}
+          {%- endif -%}
+[[/FIXED]]
+[[LIVE]]
+          {%- set rsv = states('input_number.battery_reserve_soc') | float(10) -%}
+          @LIVE_RUNWAY@
+          {%- if cheap -%}n/a
+          {%- else -%}
+            {%- set avail = [0, (socp - rsv) / 100 * cap] | max -%}
+            {%- if avail >= need -%}ok
+            {%- else -%}{{ (now() + timedelta(hours=hrs * avail / need if need > 0 else 0)).strftime('%-I:%M%p') | lower }}{%- endif -%}
+          {%- endif -%}
+[[/LIVE]]
+        attributes:
+[[FIXED]]
+          spare_kwh: >-
+            {%- set m = now().hour * 60 + now().minute -%}
+            {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
+            {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
+            @MORNING_SIM@
+            {%- if 360 <= m < @FREE_FROM@ * 60 -%}{{ sim.e | round(2) }}{%- else -%}{{ none }}{%- endif -%}
+          close: >-
+            {%- set m = now().hour * 60 + now().minute -%}
+            {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
+            {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
+            @MORNING_SIM@
+            {{ 360 <= m < @FREE_FROM@ * 60 and sim.e < @STOP_MARGIN@ }}
+          base_kw: >-
+            {%- set m = now().hour * 60 + now().minute -%}
+            {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
+            {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
+            @MORNING_SIM@
+            {{ base | round(2) }}
+          solar_ratio: >-
+            {%- set m = now().hour * 60 + now().minute -%}
+            {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
+            {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
+            @MORNING_SIM@
+            {{ sr | round(2) }}
+[[/FIXED]]
+[[LIVE]]
+          spare_kwh: "{{ none }}"
+          close: "{{ false }}"
+[[/LIVE]]
+
   - sensor:
       - name: Hub paid grid
         unique_id: hub_paid_grid
@@ -179,10 +260,17 @@ template:
         icon: mdi:transmission-tower
         state: >-
           {%- set g = states('sensor.sigen_plant_grid_active_power') | float(0) -%}
+          {#- While the battery is balancing the house (not full, not at reserve) the grid reading wobbles a few
+              hundred watts either side of zero (phases offset each other, the battery lags load changes).
+              Show that as Balanced; only call it buying/selling past 0.5 kW, or past 0.05 kW when the
+              battery can't balance (full or near empty). -#}
+          {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(50) -%}
+          {%- set band = 0.5 if 10 < soc < 99 else 0.05 -%}
           {%- if not has_value('sensor.sigen_plant_grid_active_power') -%}Offline
-          {%- elif g > 0.05 -%}{%- set h = now().hour -%}Buying {{ g | round(1) }} kW · [[FIXED]]{{ 'FREE' if @FREE_FROM@ <= h < @FREE_TO@ else ('@PEAK_PRICE@' if @PEAK_FROM@ <= h < @PEAK_TO@ else '@SHOULDER_PRICE@') }}[[/FIXED]][[LIVE]]{{ (states('@BUY_PRICE@') | float(0) * 100) | round(0) | int }}c[[/LIVE]]
-          {%- elif g < -0.05 -%}Selling {{ (-g) | round(1) }} kW
-          {%- else -%}Idle{%- endif -%}
+          {%- elif g > band -%}{%- set h = now().hour -%}Buying {{ g | round(1) }} kW · [[FIXED]]{{ 'FREE' if @FREE_FROM@ <= h < @FREE_TO@ else ('@PEAK_PRICE@' if @PEAK_FROM@ <= h < @PEAK_TO@ else '@SHOULDER_PRICE@') }}[[/FIXED]][[LIVE]]{{ (states('@BUY_PRICE@') | float(0) * 100) | round(0) | int }}c[[/LIVE]]
+          {%- elif g < -band -%}Selling {{ (-g) | round(1) }} kW
+          {%- elif -0.05 <= g <= 0.05 -%}Idle
+          {%- else -%}Balanced{%- endif -%}
       - name: Hub solar today
         unique_id: hub_solar_today
         icon: mdi:solar-power
@@ -209,40 +297,6 @@ template:
         unit_of_measurement: "%"
         state: "{{ states('sensor.sigen_plant_battery_state_of_charge') | float(0) | round(0) | int }}"
         availability: "{{ has_value('sensor.sigen_plant_battery_state_of_charge') }}"
-      - name: Hub battery outlook
-        unique_id: hub_battery_outlook
-        icon: mdi:battery-clock
-        state: >-
-          {%- set m = now().hour * 60 + now().minute -%}
-          {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
-          {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
-          {%- set t = states('input_text.battery_plan_breakdown') -%}
-          {%- set pn = (t | regex_findall_index('night ([0-9.]+)')) | float(14) if t is search('night [0-9.]+') else 14 -%}
-          {%- set pa = (t | regex_findall_index('aircons ([0-9.]+)')) | float(2) if t is search('aircons [0-9.]+') else 2 -%}
-          {%- set pm = (t | regex_findall_index('morning ([0-9.]+)')) | float(2) if t is search('morning [0-9.]+') else 2 -%}
-[[FIXED]]
-          {%- if @FREE_FROM@ * 60 <= m < 18 * 60 -%}n/a
-          {%- else -%}
-            {%- set h6 = ((24 * 60 - m + 360) / 60) if m >= 18 * 60 else ([0, (360 - m) / 60] | max) -%}
-            {%- set h6 = [h6, 12] | min -%}
-            {%- set mo = pm if (m >= 18 * 60 or m < 360) else pm * (@FREE_FROM_MIN@ - m) / @MORNING_MIN@ -%}
-            {%- set need = ((pn + pa) * h6 / 12 + mo) / 0.95 -%}
-            {%- set avail = [0, (soc - states('input_number.battery_reserve_soc') | float(10)) / 100 * cap] | max -%}
-            {%- set h11 = ((24 * 60 - m + @FREE_FROM_MIN@) / 60) if m >= 18 * 60 else (@FREE_FROM_MIN@ - m) / 60 -%}
-            {%- if avail >= need -%}ok
-            {%- else -%}{{ (now() + timedelta(hours=h11 * avail / need if need > 0 else 0)).strftime('%-I:%M%p') | lower }}{%- endif -%}
-          {%- endif -%}
-[[/FIXED]]
-[[LIVE]]
-          {%- set rsv = states('input_number.battery_reserve_soc') | float(10) -%}
-          @LIVE_RUNWAY@
-          {%- if cheap -%}n/a
-          {%- else -%}
-            {%- set avail = [0, (socp - rsv) / 100 * cap] | max -%}
-            {%- if avail >= need -%}ok
-            {%- else -%}{{ (now() + timedelta(hours=hrs * avail / need if need > 0 else 0)).strftime('%-I:%M%p') | lower }}{%- endif -%}
-          {%- endif -%}
-[[/LIVE]]
       - name: "Cost today · {{ state_attr('sensor.paid_grid_today', 'paid_kwh') }} kWh bought"
         unique_id: hub_paid_today
         icon: mdi:cash

@@ -13,10 +13,11 @@ template:
         state_class: measurement
         # Buying measured at the grid meter minus buying the Sigen thinks is happening. ~0 when both see the same.
         # Positive = load the battery can't see (it is left on grid power).
+        # Rounded to 10 W so meter wobble isn't stored as a new state every couple of seconds.
         state: >-
           {%- set hw = states('sensor.power_meter_active_power') | float(0) -%}
           {%- set sg = states('sensor.sigen_plant_grid_active_power') | float(0) -%}
-          {{ (0 - hw - sg * 1000) | round(0) }}
+          {{ ((0 - hw - sg * 1000) / 10) | round(0) | int * 10 }}
         availability: >-
           {{ has_value('sensor.power_meter_active_power') and has_value('sensor.sigen_plant_grid_active_power') }}
 

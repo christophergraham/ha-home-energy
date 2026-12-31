@@ -1418,6 +1418,24 @@ FB_MIN_RUN = 100    # W: plug readings above this are "running" and update the e
 FB_KEEP = 600       # s: a claimed load still counts as the device this long after it goes (the step down can lag)
 
 
+FB_BG_N = 12        # online ticks (~1 min) of "everything else on the phase" kept; the median is the background
+
+
+def _fb_others(P, skip_t0=None):
+    """Watts the engine puts down to other things on the phase: detected devices and unexplained loads that are
+    not a plug-fallback claim."""
+    w = 0.0
+    for k in P.on:
+        w += P.on[k]["p"]
+    for u in P.unknown:
+        if skip_t0 is not None and abs(u["t0"] - skip_t0) < 1:
+            continue
+        if _fb_claimed(P.ph, u["t0"], u["p"]):
+            continue
+        w += u["p"]
+    return w
+
+
 def _fb_id(e):
     return "sensor." + e.split(".", 1)[-1] + "_fallback"
 
@@ -1489,6 +1507,13 @@ def _fb_tick(t, dt):
             _fb_release(e, s, t)
             if v > FB_MIN_RUN:
                 s["run"] = round(v)
+                s["max"] = max(s.get("max") or 0, round(v))
+            # the phase's unmetered reading leaves this plug out while it reports, so what's there that the engine
+            # can't name is the background: remember it for when the plug drops off
+            bg = s.setdefault("bg", [])
+            bg.append(P.v - _fb_others(P))
+            if len(bg) > FB_BG_N:
+                del bg[0]
         else:
             if s.get("off") is None:
                 # first time we see it offline; after a restart with no record, any matching load will do
@@ -1513,6 +1538,22 @@ def _fb_tick(t, dt):
                 w = u["p"]
             else:
                 _fb_release(e, s, t)
+            # Measure it from the phase rather than the size of the step that started it: the reading minus the
+            # background seen while the plug last reported and whatever else the engine has running. Follows the
+            # device's ramp-up and cycling, and covers a plug flapping on and off faster than the engine confirms
+            # a step (11:10-11:35 on 26 Dec: 1.5-3 kW of the heat pump shown as untracked).
+            bgs = s.get("bg") or []
+            if bgs:
+                est = P.v - med(bgs) - _fb_others(P, u["t0"] if u is not None else None)
+                top = 1.5 * max(s.get("max") or 0, s.get("run") or 0, f["watts"] or 0)
+                if top > 0:
+                    est = min(est, top)
+                # with no switch-on the engine has put down to it, a small rise is the background moving, not it
+                need = FB_MIN_RUN if u is not None else max(FB_MIN_RUN, 0.3 * (s.get("run") or f["watts"] or 0))
+                w = est if est > need else 0
+                s["how"] = "phase"
+            else:
+                s["how"] = "step"   # restarted while offline: no background yet, so the step it switched on with
             s["kwh"] = s.get("kwh", 0.0) + w * dt / 3.6e6
         off = s.get("off") is not None
         state.set(_fb_id(e), int(round(w)), {
@@ -1521,7 +1562,9 @@ def _fb_tick(t, dt):
             "icon": "mdi:power-plug-off" if off else "mdi:power-plug", "detected": True, "phase": f["ph"].upper(),
             "running": w > 0, "plug": e, "plug_offline": off,
             "offline_since": time.strftime("%H:%M", time.localtime(s["off"])) if off and s["off"] else None,
-            "expected_w": s.get("run") or f["watts"], "kwh_while_offline": round(s.get("kwh", 0.0), 3)})
+            "expected_w": s.get("run") or f["watts"], "kwh_while_offline": round(s.get("kwh", 0.0), 3),
+            "background_w": round(med(s["bg"])) if s.get("bg") else None,
+            "measured_from": s.get("how") if off else None})
 
 
 def _fb_release(e, s, t):

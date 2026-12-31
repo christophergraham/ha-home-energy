@@ -2,6 +2,158 @@
 # Phase maths for the appliance detector and the Energy dashboard.
 template:
 - sensor:
+  - name: Grid power import
+    unique_id: grid_power_import
+    icon: mdi:transmission-tower
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    state: '{{ (-1 * (states(''sensor.power_meter_active_power'') | float(0) * (1000 if state_attr(''sensor.power_meter_active_power'', ''unit_of_measurement'') == ''kW'' else 1))) | round(0) }}'
+    availability: '{{ has_value(''sensor.power_meter_active_power'') }}'
+- triggers:
+  - trigger: state
+    entity_id:
+    - sensor.sigen_plant_consumed_power
+    - sensor.sonoff_1001e87340_power
+    - sensor.sonoff_1001e8783f_power
+    - sensor.fishpond_current_consumption
+    - sensor.smart_plug_mini_power_4
+    - sensor.smart_plug_mini_power_8
+    - sensor.tesla_power
+    - sensor.chlorinator_pool_power
+    - sensor.smart_plug_mini_power_2
+    to: null
+  - trigger: homeassistant
+    event: start
+  sensor:
+  - name: Phase A unmetered
+    unique_id: phase_a_unmetered
+    icon: mdi:help-circle-outline
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    state: |-
+      {%- set ns = namespace(g=0, t=0) -%}
+      {%- for e in ['sensor.sigen_plant_grid_phase_a_active_power',
+                       'sensor.sigen_plant_grid_phase_b_active_power',
+                       'sensor.sigen_plant_grid_phase_c_active_power'] -%}
+        {%- set v = states(e) | float(0) * (1000 if state_attr(e, 'unit_of_measurement') == 'kW' else 1) -%}
+        {%- set ns.g = ns.g + (v | abs if e in [] else v) -%}
+      {%- endfor -%}
+      {%- set mine = (states('sensor.sigen_plant_grid_phase_a_active_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_grid_phase_a_active_power', 'unit_of_measurement') == 'kW' else 1)) -%}
+      {%- set house = (states('sensor.sigen_plant_consumed_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_consumed_power', 'unit_of_measurement') == 'kW' else 1)) -%}
+      {%- set load = ([0, mine + (house - 1 * ns.g) / 3] | max) -%}
+      {%- for e in ['sensor.sonoff_1001e87340_power',
+                       'sensor.sonoff_1001e8783f_power',
+                       'sensor.fishpond_current_consumption',
+                       'sensor.smart_plug_mini_power_4',
+                       'sensor.smart_plug_mini_power_8',
+                       'sensor.tesla_power',
+                       'sensor.chlorinator_pool_power',
+                       'sensor.smart_plug_mini_power_2'] -%}
+        {%- set v = states(e) | float(0) * (1000 if state_attr(e, 'unit_of_measurement') == 'kW' else 1) -%}
+        {%- set ns.t = ns.t + (v | abs if e in ['sensor.hot_water_power'] else v) -%}
+      {%- endfor -%}
+      {%- set new = (([0, load - ns.t] | max) / 10) | round(0) | int * 10 -%}
+      {%- set old = this.state | float(none) if this is defined and this.state is defined else none -%}
+      {%- if old is not none and (new - old) | abs < 10 and this.last_changed is defined
+            and (now() - this.last_changed).total_seconds() < 60 -%}{{ old | int }}
+      {%- else -%}{{ new }}{%- endif -%}
+    availability: '{{ has_value(''sensor.sigen_plant_consumed_power'') and has_value(''sensor.sigen_plant_grid_phase_a_active_power'') and has_value(''sensor.sigen_plant_grid_phase_b_active_power'') and has_value(''sensor.sigen_plant_grid_phase_c_active_power'') }}'
+- triggers:
+  - trigger: state
+    entity_id:
+    - sensor.sigen_plant_consumed_power
+    - sensor.smart_plug_mini_power
+    - sensor.smart_plug_mini_power_3
+    - sensor.dryer_current_consumption
+    - sensor.smart_plug_mini_power_5
+    - sensor.smart_plug_mini_power_7
+    - sensor.smart_plug_mini_power_9
+    to: null
+  - trigger: homeassistant
+    event: start
+  sensor:
+  - name: Phase B unmetered
+    unique_id: phase_b_unmetered
+    icon: mdi:help-circle-outline
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    state: |-
+      {%- set ns = namespace(g=0, t=0) -%}
+      {%- for e in ['sensor.sigen_plant_grid_phase_a_active_power',
+                       'sensor.sigen_plant_grid_phase_b_active_power',
+                       'sensor.sigen_plant_grid_phase_c_active_power'] -%}
+        {%- set v = states(e) | float(0) * (1000 if state_attr(e, 'unit_of_measurement') == 'kW' else 1) -%}
+        {%- set ns.g = ns.g + (v | abs if e in [] else v) -%}
+      {%- endfor -%}
+      {%- set mine = (states('sensor.sigen_plant_grid_phase_b_active_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_grid_phase_b_active_power', 'unit_of_measurement') == 'kW' else 1)) -%}
+      {%- set house = (states('sensor.sigen_plant_consumed_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_consumed_power', 'unit_of_measurement') == 'kW' else 1)) -%}
+      {%- set load = ([0, mine + (house - 1 * ns.g) / 3] | max) -%}
+      {%- for e in ['sensor.smart_plug_mini_power',
+                       'sensor.smart_plug_mini_power_3',
+                       'sensor.dryer_current_consumption',
+                       'sensor.smart_plug_mini_power_5',
+                       'sensor.smart_plug_mini_power_7',
+                       'sensor.smart_plug_mini_power_9'] -%}
+        {%- set v = states(e) | float(0) * (1000 if state_attr(e, 'unit_of_measurement') == 'kW' else 1) -%}
+        {%- set ns.t = ns.t + (v | abs if e in ['sensor.hot_water_power'] else v) -%}
+      {%- endfor -%}
+      {%- set new = (([0, load - ns.t] | max) / 10) | round(0) | int * 10 -%}
+      {%- set old = this.state | float(none) if this is defined and this.state is defined else none -%}
+      {%- if old is not none and (new - old) | abs < 10 and this.last_changed is defined
+            and (now() - this.last_changed).total_seconds() < 60 -%}{{ old | int }}
+      {%- else -%}{{ new }}{%- endif -%}
+    availability: '{{ has_value(''sensor.sigen_plant_consumed_power'') and has_value(''sensor.sigen_plant_grid_phase_a_active_power'') and has_value(''sensor.sigen_plant_grid_phase_b_active_power'') and has_value(''sensor.sigen_plant_grid_phase_c_active_power'') }}'
+- triggers:
+  - trigger: state
+    entity_id:
+    - sensor.sigen_plant_consumed_power
+    - sensor.sonoff_1001e87833_power
+    - sensor.smart_plug_mini_power_6
+    - sensor.smart_plug_mini_power_10
+    - sensor.hot_water_power
+    to: null
+  - trigger: homeassistant
+    event: start
+  sensor:
+  - name: Phase C unmetered
+    unique_id: phase_c_unmetered
+    icon: mdi:help-circle-outline
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    state: |-
+      {%- set ns = namespace(g=0, t=0) -%}
+      {%- for e in ['sensor.sigen_plant_grid_phase_a_active_power',
+                       'sensor.sigen_plant_grid_phase_b_active_power',
+                       'sensor.sigen_plant_grid_phase_c_active_power'] -%}
+        {%- set v = states(e) | float(0) * (1000 if state_attr(e, 'unit_of_measurement') == 'kW' else 1) -%}
+        {%- set ns.g = ns.g + (v | abs if e in [] else v) -%}
+      {%- endfor -%}
+      {%- set mine = (states('sensor.sigen_plant_grid_phase_c_active_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_grid_phase_c_active_power', 'unit_of_measurement') == 'kW' else 1)) -%}
+      {%- set house = (states('sensor.sigen_plant_consumed_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_consumed_power', 'unit_of_measurement') == 'kW' else 1)) -%}
+      {%- set load = ([0, mine + (house - 1 * ns.g) / 3] | max) -%}
+      {%- for e in ['sensor.sonoff_1001e87833_power',
+                       'sensor.smart_plug_mini_power_6',
+                       'sensor.smart_plug_mini_power_10',
+                       'sensor.hot_water_power'] -%}
+        {%- set v = states(e) | float(0) * (1000 if state_attr(e, 'unit_of_measurement') == 'kW' else 1) -%}
+        {%- set ns.t = ns.t + (v | abs if e in ['sensor.hot_water_power'] else v) -%}
+      {%- endfor -%}
+      {%- set new = (([0, load - ns.t] | max) / 10) | round(0) | int * 10 -%}
+      {%- set old = this.state | float(none) if this is defined and this.state is defined else none -%}
+      {%- if old is not none and (new - old) | abs < 10 and this.last_changed is defined
+            and (now() - this.last_changed).total_seconds() < 60 -%}{{ old | int }}
+      {%- else -%}{{ new }}{%- endif -%}
+    availability: '{{ has_value(''sensor.sigen_plant_consumed_power'') and has_value(''sensor.sigen_plant_grid_phase_a_active_power'') and has_value(''sensor.sigen_plant_grid_phase_b_active_power'') and has_value(''sensor.sigen_plant_grid_phase_c_active_power'') }}'
+- triggers:
+  - trigger: time_pattern
+    seconds: /15
+  - trigger: homeassistant
+    event: start
+  sensor:
   - name: House untracked power
     unique_id: house_untracked_power
     icon: mdi:help-circle-outline
@@ -32,16 +184,8 @@ template:
         {%- set v = states(e) | float(0) * (1000 if state_attr(e, 'unit_of_measurement') == 'kW' else 1) -%}
         {%- set ns.t = ns.t + (v | abs if e in ['sensor.hot_water_power'] else v) -%}
       {%- endfor -%}
-      {{ ((states('sensor.sigen_plant_consumed_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_consumed_power', 'unit_of_measurement') == 'kW' else 1)) - ns.t) | round(0) }}
+      {{ (((states('sensor.sigen_plant_consumed_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_consumed_power', 'unit_of_measurement') == 'kW' else 1)) - ns.t) / 10) | round(0) | int * 10 }}
     availability: '{{ has_value(''sensor.sigen_plant_consumed_power'') }}'
-  - name: Grid power import
-    unique_id: grid_power_import
-    icon: mdi:transmission-tower
-    unit_of_measurement: W
-    device_class: power
-    state_class: measurement
-    state: '{{ (-1 * (states(''sensor.power_meter_active_power'') | float(0) * (1000 if state_attr(''sensor.power_meter_active_power'', ''unit_of_measurement'') == ''kW'' else 1))) | round(0) }}'
-    availability: '{{ has_value(''sensor.power_meter_active_power'') }}'
   - name: Phase A load
     unique_id: phase_a_load
     icon: mdi:sine-wave
@@ -58,29 +202,8 @@ template:
       {%- endfor -%}
       {%- set mine = (states('sensor.sigen_plant_grid_phase_a_active_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_grid_phase_a_active_power', 'unit_of_measurement') == 'kW' else 1)) -%}
       {%- set house = (states('sensor.sigen_plant_consumed_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_consumed_power', 'unit_of_measurement') == 'kW' else 1)) -%}
-      {{ ([0, mine + (house - 1 * ns.g) / 3] | max) | round(0) }}
+      {{ (([0, mine + (house - 1 * ns.g) / 3] | max) / 10) | round(0) | int * 10 }}
     availability: '{{ has_value(''sensor.sigen_plant_consumed_power'') and has_value(''sensor.sigen_plant_grid_phase_a_active_power'') and has_value(''sensor.sigen_plant_grid_phase_b_active_power'') and has_value(''sensor.sigen_plant_grid_phase_c_active_power'') }}'
-  - name: Phase A unmetered
-    unique_id: phase_a_unmetered
-    icon: mdi:help-circle-outline
-    unit_of_measurement: W
-    device_class: power
-    state_class: measurement
-    state: |-
-      {%- set ns = namespace(t=0) -%}
-      {%- for e in ['sensor.sonoff_1001e87340_power',
-                       'sensor.sonoff_1001e8783f_power',
-                       'sensor.fishpond_current_consumption',
-                       'sensor.smart_plug_mini_power_4',
-                       'sensor.smart_plug_mini_power_8',
-                       'sensor.tesla_power',
-                       'sensor.chlorinator_pool_power',
-                       'sensor.smart_plug_mini_power_2'] -%}
-        {%- set v = states(e) | float(0) * (1000 if state_attr(e, 'unit_of_measurement') == 'kW' else 1) -%}
-        {%- set ns.t = ns.t + (v | abs if e in ['sensor.hot_water_power'] else v) -%}
-      {%- endfor -%}
-      {{ ([0, states('sensor.phase_a_load') | float(0) - ns.t] | max) | round(0) }}
-    availability: '{{ has_value(''sensor.phase_a_load'') }}'
   - name: Phase A untracked
     unique_id: phase_a_untracked
     icon: mdi:help-circle-outline
@@ -91,7 +214,7 @@ template:
       {%- set det = states.sensor | selectattr('attributes.detected', 'defined')
            | selectattr('attributes.detected', 'eq', true) | selectattr('attributes.phase', 'eq', 'A')
            | map(attribute='state') | map('float', 0) | sum -%}
-      {{ ([0, states('sensor.phase_a_unmetered') | float(0) - det] | max) | round(0) }}
+      {{ (([0, states('sensor.phase_a_unmetered') | float(0) - det] | max) / 10) | round(0) | int * 10 }}
     availability: '{{ has_value(''sensor.phase_a_unmetered'') }}'
   - name: Phase B load
     unique_id: phase_b_load
@@ -109,27 +232,8 @@ template:
       {%- endfor -%}
       {%- set mine = (states('sensor.sigen_plant_grid_phase_b_active_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_grid_phase_b_active_power', 'unit_of_measurement') == 'kW' else 1)) -%}
       {%- set house = (states('sensor.sigen_plant_consumed_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_consumed_power', 'unit_of_measurement') == 'kW' else 1)) -%}
-      {{ ([0, mine + (house - 1 * ns.g) / 3] | max) | round(0) }}
+      {{ (([0, mine + (house - 1 * ns.g) / 3] | max) / 10) | round(0) | int * 10 }}
     availability: '{{ has_value(''sensor.sigen_plant_consumed_power'') and has_value(''sensor.sigen_plant_grid_phase_a_active_power'') and has_value(''sensor.sigen_plant_grid_phase_b_active_power'') and has_value(''sensor.sigen_plant_grid_phase_c_active_power'') }}'
-  - name: Phase B unmetered
-    unique_id: phase_b_unmetered
-    icon: mdi:help-circle-outline
-    unit_of_measurement: W
-    device_class: power
-    state_class: measurement
-    state: |-
-      {%- set ns = namespace(t=0) -%}
-      {%- for e in ['sensor.smart_plug_mini_power',
-                       'sensor.smart_plug_mini_power_3',
-                       'sensor.dryer_current_consumption',
-                       'sensor.smart_plug_mini_power_5',
-                       'sensor.smart_plug_mini_power_7',
-                       'sensor.smart_plug_mini_power_9'] -%}
-        {%- set v = states(e) | float(0) * (1000 if state_attr(e, 'unit_of_measurement') == 'kW' else 1) -%}
-        {%- set ns.t = ns.t + (v | abs if e in ['sensor.hot_water_power'] else v) -%}
-      {%- endfor -%}
-      {{ ([0, states('sensor.phase_b_load') | float(0) - ns.t] | max) | round(0) }}
-    availability: '{{ has_value(''sensor.phase_b_load'') }}'
   - name: Phase B untracked
     unique_id: phase_b_untracked
     icon: mdi:help-circle-outline
@@ -140,7 +244,7 @@ template:
       {%- set det = states.sensor | selectattr('attributes.detected', 'defined')
            | selectattr('attributes.detected', 'eq', true) | selectattr('attributes.phase', 'eq', 'B')
            | map(attribute='state') | map('float', 0) | sum -%}
-      {{ ([0, states('sensor.phase_b_unmetered') | float(0) - det] | max) | round(0) }}
+      {{ (([0, states('sensor.phase_b_unmetered') | float(0) - det] | max) / 10) | round(0) | int * 10 }}
     availability: '{{ has_value(''sensor.phase_b_unmetered'') }}'
   - name: Phase C load
     unique_id: phase_c_load
@@ -158,25 +262,8 @@ template:
       {%- endfor -%}
       {%- set mine = (states('sensor.sigen_plant_grid_phase_c_active_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_grid_phase_c_active_power', 'unit_of_measurement') == 'kW' else 1)) -%}
       {%- set house = (states('sensor.sigen_plant_consumed_power') | float(0) * (1000 if state_attr('sensor.sigen_plant_consumed_power', 'unit_of_measurement') == 'kW' else 1)) -%}
-      {{ ([0, mine + (house - 1 * ns.g) / 3] | max) | round(0) }}
+      {{ (([0, mine + (house - 1 * ns.g) / 3] | max) / 10) | round(0) | int * 10 }}
     availability: '{{ has_value(''sensor.sigen_plant_consumed_power'') and has_value(''sensor.sigen_plant_grid_phase_a_active_power'') and has_value(''sensor.sigen_plant_grid_phase_b_active_power'') and has_value(''sensor.sigen_plant_grid_phase_c_active_power'') }}'
-  - name: Phase C unmetered
-    unique_id: phase_c_unmetered
-    icon: mdi:help-circle-outline
-    unit_of_measurement: W
-    device_class: power
-    state_class: measurement
-    state: |-
-      {%- set ns = namespace(t=0) -%}
-      {%- for e in ['sensor.sonoff_1001e87833_power',
-                       'sensor.smart_plug_mini_power_6',
-                       'sensor.smart_plug_mini_power_10',
-                       'sensor.hot_water_power'] -%}
-        {%- set v = states(e) | float(0) * (1000 if state_attr(e, 'unit_of_measurement') == 'kW' else 1) -%}
-        {%- set ns.t = ns.t + (v | abs if e in ['sensor.hot_water_power'] else v) -%}
-      {%- endfor -%}
-      {{ ([0, states('sensor.phase_c_load') | float(0) - ns.t] | max) | round(0) }}
-    availability: '{{ has_value(''sensor.phase_c_load'') }}'
   - name: Phase C untracked
     unique_id: phase_c_untracked
     icon: mdi:help-circle-outline
@@ -187,7 +274,7 @@ template:
       {%- set det = states.sensor | selectattr('attributes.detected', 'defined')
            | selectattr('attributes.detected', 'eq', true) | selectattr('attributes.phase', 'eq', 'C')
            | map(attribute='state') | map('float', 0) | sum -%}
-      {{ ([0, states('sensor.phase_c_unmetered') | float(0) - det] | max) | round(0) }}
+      {{ (([0, states('sensor.phase_c_unmetered') | float(0) - det] | max) / 10) | round(0) | int * 10 }}
     availability: '{{ has_value(''sensor.phase_c_unmetered'') }}'
   - name: Battery and inverter losses
     unique_id: battery_inverter_losses
@@ -195,5 +282,21 @@ template:
     unit_of_measurement: W
     device_class: power
     state_class: measurement
-    state: '{{ ([0, (-1 * (states(''sensor.power_meter_active_power'') | float(0) * (1000 if state_attr(''sensor.power_meter_active_power'', ''unit_of_measurement'') == ''kW'' else 1))) + (states(''sensor.inverter_active_power'') | float(0) * (1000 if state_attr(''sensor.inverter_active_power'', ''unit_of_measurement'') == ''kW'' else 1)) - (states(''sensor.sigen_plant_battery_power'') | float(0) * (1000 if state_attr(''sensor.sigen_plant_battery_power'', ''unit_of_measurement'') == ''kW'' else 1)) - (states(''sensor.sigen_plant_consumed_power'') | float(0) * (1000 if state_attr(''sensor.sigen_plant_consumed_power'', ''unit_of_measurement'') == ''kW'' else 1))] | max) | round(0) }}'
+    state: '{{ (([0, (-1 * (states(''sensor.power_meter_active_power'') | float(0) * (1000 if state_attr(''sensor.power_meter_active_power'', ''unit_of_measurement'') == ''kW'' else 1))) + (states(''sensor.inverter_active_power'') | float(0) * (1000 if state_attr(''sensor.inverter_active_power'', ''unit_of_measurement'') == ''kW'' else 1)) - (states(''sensor.sigen_plant_battery_power'') | float(0) * (1000 if state_attr(''sensor.sigen_plant_battery_power'', ''unit_of_measurement'') == ''kW'' else 1)) - (states(''sensor.sigen_plant_consumed_power'') | float(0) * (1000 if state_attr(''sensor.sigen_plant_consumed_power'', ''unit_of_measurement'') == ''kW'' else 1))] | max) / 10) | round(0) | int * 10 }}'
     availability: '{{ has_value(''sensor.power_meter_active_power'') and has_value(''sensor.sigen_plant_battery_power'') and has_value(''sensor.sigen_plant_consumed_power'') }}'
+automation:
+- id: energy_monitoring_trim_unmetered
+  alias: 'Energy monitoring: trim phase unmetered history'
+  description: Keeps 10 days of the detector's every-reading input; the recorder's 5-minute and hourly statistics cover older periods.
+  triggers:
+  - trigger: time
+    at: 03:40:00
+  actions:
+  - action: recorder.purge_entities
+    target:
+      entity_id:
+      - sensor.phase_a_unmetered
+      - sensor.phase_b_unmetered
+      - sensor.phase_c_unmetered
+    data:
+      keep_days: 10

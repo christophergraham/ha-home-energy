@@ -79,7 +79,7 @@ dashboard from it.
 Paste this into a new task, filling in the brackets:
 
 > I'd like per-device energy monitoring in Home Assistant, built like
-> github.com/christophergraham/energy_monitoring. Use the home-energy-nilm skill.
+> github.com/christophergraham/ha-home-energy. Use the home-energy-nilm skill.
 > My HA config share is connected as [W:\], and my working folder has the repo and token.txt (never show
 > the token). My setup: [single/three-phase], [battery/inverter brand and integration],
 > [smart plugs: list or "none yet"], tariff [retailer/plan].

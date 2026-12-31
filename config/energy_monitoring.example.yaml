@@ -17,6 +17,19 @@ version: 1                   # config format; tools/doctor.py tells you if a git
 
 phases: [a, b, c]            # single-phase house: [a]
 
+# Database size: every power sensor is rounded to power_step_w, and all but the detector's inputs (phase X unmetered)
+# are worked out every display_update_seconds instead of on each meter reading. With a 2 s meter that took the
+# phase sensors from ~40 million recorder rows a month to a few million. display_update_seconds: 0 = on every reading.
+power_step_w: 10
+display_update_seconds: 15   # 0, or 5 / 10 / 15 / 20 / 30 / 60
+# Phase X unmetered (the detector's input) is worked out once per meter reading: when this sensor (the last of the
+# meter's readings to arrive; default meters.house_power) or a plug on that phase updates. It keeps its value until
+# it moves unmetered_deadband_w or a minute passes, and keeps unmetered_keep_days of every-reading history
+# (appliance_scan looks back 7 days; older periods show the recorder's 5-minute and hourly statistics). 0 = off.
+# unmetered_trigger: sensor.sigen_plant_consumed_power
+unmetered_deadband_w: 10
+unmetered_keep_days: 10
+
 meters:
   # Whole-house consumption (what the house drew, not counting battery charging).
   house_power: sensor.sigen_plant_consumed_power
@@ -113,6 +126,15 @@ nest_hub:
     - {name: Washer, kwh: 1.1}
     - {name: Dryer, kwh: 2.2}
     - {name: Dishwasher, kwh: 1.5}
+  # Loads on their own timers in the morning (pool pump, heat pump ...): the run-out time counts each from its
+  # usual start until the free window (fixed tariff). A load already drawing 200 W+ counts at its current draw.
+  # Optional per load: fallback (W sensor while the power sensor is unavailable), switch (off = not running),
+  # hold (input_boolean, on = held off). Default: none.
+  # morning_loads:
+  #   - {name: Pool pump, power: sensor.pool_pump_power, kw: 0.85, from: "10:00"}
+  #   - {name: Pool heat pump, power: sensor.pool_heat_pump_power, switch: switch.pool_heat_pump, kw: 3.0, from: "10:40"}
+  stop_margin_kwh: 2.0            # STOP when the battery would have less than this left at the free window
+  morning_surplus_share: 0.25     # share of spare morning solar counted as charging (solar-soaking loads take the rest)
   tariff:
     type: fixed                   # fixed: time-of-use hours below. live: a live-price retailer (Amber), see live:
     supply: 1.815                 # $ per day
@@ -147,3 +169,7 @@ nest_hub:
   extra_alerts: []                # more lines for the alert strip, e.g.
   #  - when: "is_state('binary_sensor.nas', 'off') and (now() - states.binary_sensor.nas.last_changed).total_seconds() > 180"
   #    text: "NAS not responding"
+  extra_tips: []                  # green advice in the alert strip when there are no alerts; text is a template, e.g.
+  #  - when: "states('sensor.outside_temperature') | float(99) < states('sensor.hub_inside') | float(0) - 2"
+  #    text: "Open the windows · {{ states('sensor.outside_temperature') | round(0) }}° outside"
+  #    icon: mdi:window-open-variant

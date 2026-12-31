@@ -125,6 +125,69 @@ template:
           {%- endfor -%}
           {{ ns.t }}
 
+  # 31 Dec 2026 (user): the morning run-out time is simulated minute by minute to the free window instead of
+  # spreading the planner's morning kWh evenly: the house's recent base load, the scheduled morning loads
+  # (nest_hub.morning_loads: pool pump, pool heat pump ...) from their usual start, and solar from the Solcast
+  # forecast scaled to how today is tracking. Updated every minute. Attributes: spare_kwh (left at the free
+  # window; negative = short), close (spare under nest_hub.stop_margin_kwh: the light says STOP), base_kw,
+  # solar_ratio. pool_heatpump.yaml's 10:25 hold reads `close`.
+  - triggers:
+      - trigger: time_pattern
+        minutes: /1
+        seconds: 20
+      - trigger: homeassistant
+        event: start
+    sensor:
+      - name: Hub battery outlook
+        unique_id: hub_battery_outlook
+        icon: mdi:battery-clock
+        state: >-
+          {%- set m = now().hour * 60 + now().minute -%}
+          {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
+          {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
+          {%- set t = states('input_text.battery_plan_breakdown') -%}
+          {%- set pn = (t | regex_findall_index('night ([0-9.]+)')) | float(14) if t is search('night [0-9.]+') else 14 -%}
+          {%- set pa = (t | regex_findall_index('aircons ([0-9.]+)')) | float(2) if t is search('aircons [0-9.]+') else 2 -%}
+          {%- set pm = (t | regex_findall_index('morning ([0-9.]+)')) | float(2) if t is search('morning [0-9.]+') else 2 -%}
+          {%- set rsv = states('input_number.battery_reserve_soc') | float(10) -%}{%- set pvn = states('sensor.sigen_plant_pv_power') | float(0) -%}{%- set house = states('sensor.sigen_plant_consumed_power') | float(0) -%}{%- set ml = namespace(known=0.0, l=[]) -%}{%- for x in [] -%}{%- set w = states(x.p) | float(0) if has_value(x.p) else (states(x.fb) | float(0) if x.fb else 0) -%}{%- set skip = (x.hold and is_state(x.hold, 'on')) or (x.sw and is_state(x.sw, 'off')) -%}{%- set ml.known = ml.known + w / 1000 -%}{%- set ml.l = ml.l + [{'now': none if skip or w < 200 else w / 1000, 'kw': 0 if skip else x.kw, 'from': x.f}] -%}{%- endfor -%}{%- set raw = [0.3, house - ml.known] | max -%}{%- set old = this.attributes.base_kw | float(none) if this is defined and this.attributes is defined and this.attributes.base_kw is defined else none -%}{%- set base = raw if old is none else old * 0.85 + raw * 0.15 -%}{%- set fc = state_attr('sensor.solcast_pv_forecast_forecast_today', 'detailedForecast') or [] -%}{%- set so = namespace(fsofar=0.0, fnow=none, sl=[]) -%}{%- for f in fc -%}{%- set st = f.period_start | as_datetime -%}{%- set kw = f.pv_estimate | float(0) -%}{%- if st + timedelta(minutes=30) <= now() -%}{%- if (st | as_local).hour >= 5 -%}{%- set so.fsofar = so.fsofar + kw * 0.5 -%}{%- endif -%}{%- else -%}{%- if st <= now() -%}{%- set so.fsofar = so.fsofar + kw * (now() - st).total_seconds() / 3600 -%}{%- set so.fnow = kw -%}{%- endif -%}{%- set so.sl = so.sl + [[as_timestamp(st), kw]] -%}{%- endif -%}{%- endfor -%}{%- set got = states('sensor.sigen_plant_pv_daily_generation') | float(0) -%}{%- set re = (got + 0.2) / (so.fsofar + 0.2) -%}{%- set rn = (pvn + 0.2) / (so.fnow + 0.2) if so.fnow is not none else re -%}{%- set sr = [0.1, [1.2, [re, rn] | min] | min] | max -%}{%- set full = (100 - rsv) / 100 * cap -%}{%- set sim = namespace(e=[0, (soc - rsv) / 100 * cap] | max, out='ok') -%}{%- set steps = [0, ((660 - m) / 5) | round(0, 'ceil') | int] | max -%}{%- for i in range(steps) -%}{%- set mt = m + 5 * i -%}{%- set ts = as_timestamp(now()) + 300 * i -%}{%- set ld = namespace(kw=base, pv=pvn) -%}{%- for x in ml.l -%}{%- set ld.kw = ld.kw + (x.now if x.now is not none else (x.kw if mt >= x['from'] else 0)) -%}{%- endfor -%}{%- if so.sl | count > 0 -%}{%- set ld.pv = 0 -%}{%- for f in so.sl -%}{%- if f[0] <= ts < f[0] + 1800 -%}{%- set ld.pv = f[1] * sr -%}{%- endif -%}{%- endfor -%}{%- endif -%}{%- set net = ld.kw - ld.pv -%}{%- set sim.e = (sim.e - net / 0.95 / 12) if net > 0 else ([full, sim.e - net * 0.95 * 0.25 / 12] | min) -%}{%- if sim.e <= 0 and sim.out == 'ok' -%}{%- set sim.out = (now() + timedelta(minutes=5 * i + 5)).strftime('%-I:%M%p') | lower -%}{%- endif -%}{%- endfor -%}
+          {%- if 11 * 60 <= m < 18 * 60 -%}n/a
+          {%- elif 360 <= m -%}{{ sim.out }}
+          {%- else -%}
+            {%- set h6 = ((24 * 60 - m + 360) / 60) if m >= 18 * 60 else ([0, (360 - m) / 60] | max) -%}
+            {%- set h6 = [h6, 12] | min -%}
+            {%- set mo = pm if (m >= 18 * 60 or m < 360) else pm * (660 - m) / 300 -%}
+            {%- set need = ((pn + pa) * h6 / 12 + mo) / 0.95 -%}
+            {%- set avail = [0, (soc - states('input_number.battery_reserve_soc') | float(10)) / 100 * cap] | max -%}
+            {%- set h11 = ((24 * 60 - m + 660) / 60) if m >= 18 * 60 else (660 - m) / 60 -%}
+            {%- if avail >= need -%}ok
+            {%- else -%}{{ (now() + timedelta(hours=h11 * avail / need if need > 0 else 0)).strftime('%-I:%M%p') | lower }}{%- endif -%}
+          {%- endif -%}
+        attributes:
+          spare_kwh: >-
+            {%- set m = now().hour * 60 + now().minute -%}
+            {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
+            {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
+            {%- set rsv = states('input_number.battery_reserve_soc') | float(10) -%}{%- set pvn = states('sensor.sigen_plant_pv_power') | float(0) -%}{%- set house = states('sensor.sigen_plant_consumed_power') | float(0) -%}{%- set ml = namespace(known=0.0, l=[]) -%}{%- for x in [] -%}{%- set w = states(x.p) | float(0) if has_value(x.p) else (states(x.fb) | float(0) if x.fb else 0) -%}{%- set skip = (x.hold and is_state(x.hold, 'on')) or (x.sw and is_state(x.sw, 'off')) -%}{%- set ml.known = ml.known + w / 1000 -%}{%- set ml.l = ml.l + [{'now': none if skip or w < 200 else w / 1000, 'kw': 0 if skip else x.kw, 'from': x.f}] -%}{%- endfor -%}{%- set raw = [0.3, house - ml.known] | max -%}{%- set old = this.attributes.base_kw | float(none) if this is defined and this.attributes is defined and this.attributes.base_kw is defined else none -%}{%- set base = raw if old is none else old * 0.85 + raw * 0.15 -%}{%- set fc = state_attr('sensor.solcast_pv_forecast_forecast_today', 'detailedForecast') or [] -%}{%- set so = namespace(fsofar=0.0, fnow=none, sl=[]) -%}{%- for f in fc -%}{%- set st = f.period_start | as_datetime -%}{%- set kw = f.pv_estimate | float(0) -%}{%- if st + timedelta(minutes=30) <= now() -%}{%- if (st | as_local).hour >= 5 -%}{%- set so.fsofar = so.fsofar + kw * 0.5 -%}{%- endif -%}{%- else -%}{%- if st <= now() -%}{%- set so.fsofar = so.fsofar + kw * (now() - st).total_seconds() / 3600 -%}{%- set so.fnow = kw -%}{%- endif -%}{%- set so.sl = so.sl + [[as_timestamp(st), kw]] -%}{%- endif -%}{%- endfor -%}{%- set got = states('sensor.sigen_plant_pv_daily_generation') | float(0) -%}{%- set re = (got + 0.2) / (so.fsofar + 0.2) -%}{%- set rn = (pvn + 0.2) / (so.fnow + 0.2) if so.fnow is not none else re -%}{%- set sr = [0.1, [1.2, [re, rn] | min] | min] | max -%}{%- set full = (100 - rsv) / 100 * cap -%}{%- set sim = namespace(e=[0, (soc - rsv) / 100 * cap] | max, out='ok') -%}{%- set steps = [0, ((660 - m) / 5) | round(0, 'ceil') | int] | max -%}{%- for i in range(steps) -%}{%- set mt = m + 5 * i -%}{%- set ts = as_timestamp(now()) + 300 * i -%}{%- set ld = namespace(kw=base, pv=pvn) -%}{%- for x in ml.l -%}{%- set ld.kw = ld.kw + (x.now if x.now is not none else (x.kw if mt >= x['from'] else 0)) -%}{%- endfor -%}{%- if so.sl | count > 0 -%}{%- set ld.pv = 0 -%}{%- for f in so.sl -%}{%- if f[0] <= ts < f[0] + 1800 -%}{%- set ld.pv = f[1] * sr -%}{%- endif -%}{%- endfor -%}{%- endif -%}{%- set net = ld.kw - ld.pv -%}{%- set sim.e = (sim.e - net / 0.95 / 12) if net > 0 else ([full, sim.e - net * 0.95 * 0.25 / 12] | min) -%}{%- if sim.e <= 0 and sim.out == 'ok' -%}{%- set sim.out = (now() + timedelta(minutes=5 * i + 5)).strftime('%-I:%M%p') | lower -%}{%- endif -%}{%- endfor -%}
+            {%- if 360 <= m < 11 * 60 -%}{{ sim.e | round(2) }}{%- else -%}{{ none }}{%- endif -%}
+          close: >-
+            {%- set m = now().hour * 60 + now().minute -%}
+            {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
+            {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
+            {%- set rsv = states('input_number.battery_reserve_soc') | float(10) -%}{%- set pvn = states('sensor.sigen_plant_pv_power') | float(0) -%}{%- set house = states('sensor.sigen_plant_consumed_power') | float(0) -%}{%- set ml = namespace(known=0.0, l=[]) -%}{%- for x in [] -%}{%- set w = states(x.p) | float(0) if has_value(x.p) else (states(x.fb) | float(0) if x.fb else 0) -%}{%- set skip = (x.hold and is_state(x.hold, 'on')) or (x.sw and is_state(x.sw, 'off')) -%}{%- set ml.known = ml.known + w / 1000 -%}{%- set ml.l = ml.l + [{'now': none if skip or w < 200 else w / 1000, 'kw': 0 if skip else x.kw, 'from': x.f}] -%}{%- endfor -%}{%- set raw = [0.3, house - ml.known] | max -%}{%- set old = this.attributes.base_kw | float(none) if this is defined and this.attributes is defined and this.attributes.base_kw is defined else none -%}{%- set base = raw if old is none else old * 0.85 + raw * 0.15 -%}{%- set fc = state_attr('sensor.solcast_pv_forecast_forecast_today', 'detailedForecast') or [] -%}{%- set so = namespace(fsofar=0.0, fnow=none, sl=[]) -%}{%- for f in fc -%}{%- set st = f.period_start | as_datetime -%}{%- set kw = f.pv_estimate | float(0) -%}{%- if st + timedelta(minutes=30) <= now() -%}{%- if (st | as_local).hour >= 5 -%}{%- set so.fsofar = so.fsofar + kw * 0.5 -%}{%- endif -%}{%- else -%}{%- if st <= now() -%}{%- set so.fsofar = so.fsofar + kw * (now() - st).total_seconds() / 3600 -%}{%- set so.fnow = kw -%}{%- endif -%}{%- set so.sl = so.sl + [[as_timestamp(st), kw]] -%}{%- endif -%}{%- endfor -%}{%- set got = states('sensor.sigen_plant_pv_daily_generation') | float(0) -%}{%- set re = (got + 0.2) / (so.fsofar + 0.2) -%}{%- set rn = (pvn + 0.2) / (so.fnow + 0.2) if so.fnow is not none else re -%}{%- set sr = [0.1, [1.2, [re, rn] | min] | min] | max -%}{%- set full = (100 - rsv) / 100 * cap -%}{%- set sim = namespace(e=[0, (soc - rsv) / 100 * cap] | max, out='ok') -%}{%- set steps = [0, ((660 - m) / 5) | round(0, 'ceil') | int] | max -%}{%- for i in range(steps) -%}{%- set mt = m + 5 * i -%}{%- set ts = as_timestamp(now()) + 300 * i -%}{%- set ld = namespace(kw=base, pv=pvn) -%}{%- for x in ml.l -%}{%- set ld.kw = ld.kw + (x.now if x.now is not none else (x.kw if mt >= x['from'] else 0)) -%}{%- endfor -%}{%- if so.sl | count > 0 -%}{%- set ld.pv = 0 -%}{%- for f in so.sl -%}{%- if f[0] <= ts < f[0] + 1800 -%}{%- set ld.pv = f[1] * sr -%}{%- endif -%}{%- endfor -%}{%- endif -%}{%- set net = ld.kw - ld.pv -%}{%- set sim.e = (sim.e - net / 0.95 / 12) if net > 0 else ([full, sim.e - net * 0.95 * 0.25 / 12] | min) -%}{%- if sim.e <= 0 and sim.out == 'ok' -%}{%- set sim.out = (now() + timedelta(minutes=5 * i + 5)).strftime('%-I:%M%p') | lower -%}{%- endif -%}{%- endfor -%}
+            {{ 360 <= m < 11 * 60 and sim.e < 2 }}
+          base_kw: >-
+            {%- set m = now().hour * 60 + now().minute -%}
+            {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
+            {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
+            {%- set rsv = states('input_number.battery_reserve_soc') | float(10) -%}{%- set pvn = states('sensor.sigen_plant_pv_power') | float(0) -%}{%- set house = states('sensor.sigen_plant_consumed_power') | float(0) -%}{%- set ml = namespace(known=0.0, l=[]) -%}{%- for x in [] -%}{%- set w = states(x.p) | float(0) if has_value(x.p) else (states(x.fb) | float(0) if x.fb else 0) -%}{%- set skip = (x.hold and is_state(x.hold, 'on')) or (x.sw and is_state(x.sw, 'off')) -%}{%- set ml.known = ml.known + w / 1000 -%}{%- set ml.l = ml.l + [{'now': none if skip or w < 200 else w / 1000, 'kw': 0 if skip else x.kw, 'from': x.f}] -%}{%- endfor -%}{%- set raw = [0.3, house - ml.known] | max -%}{%- set old = this.attributes.base_kw | float(none) if this is defined and this.attributes is defined and this.attributes.base_kw is defined else none -%}{%- set base = raw if old is none else old * 0.85 + raw * 0.15 -%}{%- set fc = state_attr('sensor.solcast_pv_forecast_forecast_today', 'detailedForecast') or [] -%}{%- set so = namespace(fsofar=0.0, fnow=none, sl=[]) -%}{%- for f in fc -%}{%- set st = f.period_start | as_datetime -%}{%- set kw = f.pv_estimate | float(0) -%}{%- if st + timedelta(minutes=30) <= now() -%}{%- if (st | as_local).hour >= 5 -%}{%- set so.fsofar = so.fsofar + kw * 0.5 -%}{%- endif -%}{%- else -%}{%- if st <= now() -%}{%- set so.fsofar = so.fsofar + kw * (now() - st).total_seconds() / 3600 -%}{%- set so.fnow = kw -%}{%- endif -%}{%- set so.sl = so.sl + [[as_timestamp(st), kw]] -%}{%- endif -%}{%- endfor -%}{%- set got = states('sensor.sigen_plant_pv_daily_generation') | float(0) -%}{%- set re = (got + 0.2) / (so.fsofar + 0.2) -%}{%- set rn = (pvn + 0.2) / (so.fnow + 0.2) if so.fnow is not none else re -%}{%- set sr = [0.1, [1.2, [re, rn] | min] | min] | max -%}{%- set full = (100 - rsv) / 100 * cap -%}{%- set sim = namespace(e=[0, (soc - rsv) / 100 * cap] | max, out='ok') -%}{%- set steps = [0, ((660 - m) / 5) | round(0, 'ceil') | int] | max -%}{%- for i in range(steps) -%}{%- set mt = m + 5 * i -%}{%- set ts = as_timestamp(now()) + 300 * i -%}{%- set ld = namespace(kw=base, pv=pvn) -%}{%- for x in ml.l -%}{%- set ld.kw = ld.kw + (x.now if x.now is not none else (x.kw if mt >= x['from'] else 0)) -%}{%- endfor -%}{%- if so.sl | count > 0 -%}{%- set ld.pv = 0 -%}{%- for f in so.sl -%}{%- if f[0] <= ts < f[0] + 1800 -%}{%- set ld.pv = f[1] * sr -%}{%- endif -%}{%- endfor -%}{%- endif -%}{%- set net = ld.kw - ld.pv -%}{%- set sim.e = (sim.e - net / 0.95 / 12) if net > 0 else ([full, sim.e - net * 0.95 * 0.25 / 12] | min) -%}{%- if sim.e <= 0 and sim.out == 'ok' -%}{%- set sim.out = (now() + timedelta(minutes=5 * i + 5)).strftime('%-I:%M%p') | lower -%}{%- endif -%}{%- endfor -%}
+            {{ base | round(2) }}
+          solar_ratio: >-
+            {%- set m = now().hour * 60 + now().minute -%}
+            {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
+            {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
+            {%- set rsv = states('input_number.battery_reserve_soc') | float(10) -%}{%- set pvn = states('sensor.sigen_plant_pv_power') | float(0) -%}{%- set house = states('sensor.sigen_plant_consumed_power') | float(0) -%}{%- set ml = namespace(known=0.0, l=[]) -%}{%- for x in [] -%}{%- set w = states(x.p) | float(0) if has_value(x.p) else (states(x.fb) | float(0) if x.fb else 0) -%}{%- set skip = (x.hold and is_state(x.hold, 'on')) or (x.sw and is_state(x.sw, 'off')) -%}{%- set ml.known = ml.known + w / 1000 -%}{%- set ml.l = ml.l + [{'now': none if skip or w < 200 else w / 1000, 'kw': 0 if skip else x.kw, 'from': x.f}] -%}{%- endfor -%}{%- set raw = [0.3, house - ml.known] | max -%}{%- set old = this.attributes.base_kw | float(none) if this is defined and this.attributes is defined and this.attributes.base_kw is defined else none -%}{%- set base = raw if old is none else old * 0.85 + raw * 0.15 -%}{%- set fc = state_attr('sensor.solcast_pv_forecast_forecast_today', 'detailedForecast') or [] -%}{%- set so = namespace(fsofar=0.0, fnow=none, sl=[]) -%}{%- for f in fc -%}{%- set st = f.period_start | as_datetime -%}{%- set kw = f.pv_estimate | float(0) -%}{%- if st + timedelta(minutes=30) <= now() -%}{%- if (st | as_local).hour >= 5 -%}{%- set so.fsofar = so.fsofar + kw * 0.5 -%}{%- endif -%}{%- else -%}{%- if st <= now() -%}{%- set so.fsofar = so.fsofar + kw * (now() - st).total_seconds() / 3600 -%}{%- set so.fnow = kw -%}{%- endif -%}{%- set so.sl = so.sl + [[as_timestamp(st), kw]] -%}{%- endif -%}{%- endfor -%}{%- set got = states('sensor.sigen_plant_pv_daily_generation') | float(0) -%}{%- set re = (got + 0.2) / (so.fsofar + 0.2) -%}{%- set rn = (pvn + 0.2) / (so.fnow + 0.2) if so.fnow is not none else re -%}{%- set sr = [0.1, [1.2, [re, rn] | min] | min] | max -%}{%- set full = (100 - rsv) / 100 * cap -%}{%- set sim = namespace(e=[0, (soc - rsv) / 100 * cap] | max, out='ok') -%}{%- set steps = [0, ((660 - m) / 5) | round(0, 'ceil') | int] | max -%}{%- for i in range(steps) -%}{%- set mt = m + 5 * i -%}{%- set ts = as_timestamp(now()) + 300 * i -%}{%- set ld = namespace(kw=base, pv=pvn) -%}{%- for x in ml.l -%}{%- set ld.kw = ld.kw + (x.now if x.now is not none else (x.kw if mt >= x['from'] else 0)) -%}{%- endfor -%}{%- if so.sl | count > 0 -%}{%- set ld.pv = 0 -%}{%- for f in so.sl -%}{%- if f[0] <= ts < f[0] + 1800 -%}{%- set ld.pv = f[1] * sr -%}{%- endif -%}{%- endfor -%}{%- endif -%}{%- set net = ld.kw - ld.pv -%}{%- set sim.e = (sim.e - net / 0.95 / 12) if net > 0 else ([full, sim.e - net * 0.95 * 0.25 / 12] | min) -%}{%- if sim.e <= 0 and sim.out == 'ok' -%}{%- set sim.out = (now() + timedelta(minutes=5 * i + 5)).strftime('%-I:%M%p') | lower -%}{%- endif -%}{%- endfor -%}
+            {{ sr | round(2) }}
+
   - sensor:
       - name: Hub paid grid
         unique_id: hub_paid_grid
@@ -138,10 +201,17 @@ template:
         icon: mdi:transmission-tower
         state: >-
           {%- set g = states('sensor.sigen_plant_grid_active_power') | float(0) -%}
+          {#- While the battery is balancing the house (not full, not at reserve) the grid reading wobbles a few
+              hundred watts either side of zero (phases offset each other, the battery lags load changes).
+              Show that as Balanced; only call it buying/selling past 0.5 kW, or past 0.05 kW when the
+              battery can't balance (full or near empty). -#}
+          {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(50) -%}
+          {%- set band = 0.5 if 10 < soc < 99 else 0.05 -%}
           {%- if not has_value('sensor.sigen_plant_grid_active_power') -%}Offline
-          {%- elif g > 0.05 -%}{%- set h = now().hour -%}Buying {{ g | round(1) }} kW · {{ 'FREE' if 11 <= h < 14 else ('60c' if 16 <= h < 23 else '55c') }}
-          {%- elif g < -0.05 -%}Selling {{ (-g) | round(1) }} kW
-          {%- else -%}Idle{%- endif -%}
+          {%- elif g > band -%}{%- set h = now().hour -%}Buying {{ g | round(1) }} kW · {{ 'FREE' if 11 <= h < 14 else ('60c' if 16 <= h < 23 else '55c') }}
+          {%- elif g < -band -%}Selling {{ (-g) | round(1) }} kW
+          {%- elif -0.05 <= g <= 0.05 -%}Idle
+          {%- else -%}Balanced{%- endif -%}
       - name: Hub solar today
         unique_id: hub_solar_today
         icon: mdi:solar-power
@@ -168,28 +238,6 @@ template:
         unit_of_measurement: "%"
         state: "{{ states('sensor.sigen_plant_battery_state_of_charge') | float(0) | round(0) | int }}"
         availability: "{{ has_value('sensor.sigen_plant_battery_state_of_charge') }}"
-      - name: Hub battery outlook
-        unique_id: hub_battery_outlook
-        icon: mdi:battery-clock
-        state: >-
-          {%- set m = now().hour * 60 + now().minute -%}
-          {%- set soc = states('sensor.sigen_plant_battery_state_of_charge') | float(0) -%}
-          {%- set cap = states('sensor.sigen_plant_rated_energy_capacity') | float(32.24) -%}
-          {%- set t = states('input_text.battery_plan_breakdown') -%}
-          {%- set pn = (t | regex_findall_index('night ([0-9.]+)')) | float(14) if t is search('night [0-9.]+') else 14 -%}
-          {%- set pa = (t | regex_findall_index('aircons ([0-9.]+)')) | float(2) if t is search('aircons [0-9.]+') else 2 -%}
-          {%- set pm = (t | regex_findall_index('morning ([0-9.]+)')) | float(2) if t is search('morning [0-9.]+') else 2 -%}
-          {%- if 11 * 60 <= m < 18 * 60 -%}n/a
-          {%- else -%}
-            {%- set h6 = ((24 * 60 - m + 360) / 60) if m >= 18 * 60 else ([0, (360 - m) / 60] | max) -%}
-            {%- set h6 = [h6, 12] | min -%}
-            {%- set mo = pm if (m >= 18 * 60 or m < 360) else pm * (660 - m) / 300 -%}
-            {%- set need = ((pn + pa) * h6 / 12 + mo) / 0.95 -%}
-            {%- set avail = [0, (soc - states('input_number.battery_reserve_soc') | float(10)) / 100 * cap] | max -%}
-            {%- set h11 = ((24 * 60 - m + 660) / 60) if m >= 18 * 60 else (660 - m) / 60 -%}
-            {%- if avail >= need -%}ok
-            {%- else -%}{{ (now() + timedelta(hours=h11 * avail / need if need > 0 else 0)).strftime('%-I:%M%p') | lower }}{%- endif -%}
-          {%- endif -%}
       - name: "Cost today · {{ state_attr('sensor.paid_grid_today', 'paid_kwh') }} kWh bought"
         unique_id: hub_paid_today
         icon: mdi:cash

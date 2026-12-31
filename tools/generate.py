@@ -11,6 +11,20 @@ Creates, for each phase X:
     sensor.phase_X_untracked   unmetered - devices the detector recognises on that phase
 plus sensor.house_untracked_power, sensor.grid_power_import and sensor.battery_and_inverter_losses,
 and (create_energy_sensors: true) Riemann kWh sensors for the Energy dashboard.
+
+Every power figure is rounded to power_step_w (default 10 W), so a few watts of wobble isn't a new state, and
+everything but the detector's unmetered inputs is worked out every display_update_seconds (default 15 s) rather
+than on each meter reading - the recorder used to store ~2 rows a second for each of them. Set
+display_update_seconds: 0 and power_step_w: 1 for the old behaviour.
+
+Phase X unmetered (the detector's input) is worked out once per meter reading: when the house reading
+(unmetered_trigger, default meters.house_power - the last of the meter's readings to arrive) or a plug on that phase
+updates, not after each of the meter's readings one by one (which stored two half-updated values for every real
+one). It keeps its value until it moves unmetered_deadband_w (default 10 W: a 7-day replay gave the same phase kWh, and 20 W moved short
+appliances like the kettle by 15-20%)
+or a minute has passed, and its detailed history is trimmed to unmetered_keep_days (default 10) every night by
+recorder.purge_entities - appliance_scan looks back 7 days; older periods show the recorder's 5-minute and hourly
+statistics.
 """
 import argparse
 import os
@@ -41,10 +55,18 @@ def W(entity, sign=1):
     return f if sign == 1 else "(-1 * {f})".format(f=f)
 
 
-def sensor(name, uid, icon, state, availability, comment=None):
+def sensor(name, uid, icon, state, availability, comment=None, live=False):
+    """live: worked out on every change of its inputs (the detector's inputs); otherwise on the display timer."""
     d = {"name": name, "unique_id": uid, "icon": icon, "unit_of_measurement": "W", "device_class": "power",
          "state_class": "measurement", "state": state, "availability": availability}
-    return d, comment
+    return d, comment, live
+
+
+def RND(expr, step):
+    """Jinja rounding a parenthesised W expression to the nearest step W."""
+    if step <= 1:
+        return "%s | round(0)" % expr
+    return "(%s / %d) | round(0) | int * %d" % (expr, step, step)
 
 
 def build(cfg, src):
@@ -52,6 +74,13 @@ def build(cfg, src):
     phases = [str(p).lower() for p in cfg.get("phases", ["a", "b", "c"])]
     plugs = cfg.get("plugs", [])
     house = m["house_power"]
+    step = int(cfg.get("power_step_w", 10))
+    every = int(cfg.get("display_update_seconds", 15))
+    if every and (every < 0 or 60 % every):
+        sys.exit("display_update_seconds must be 0 or divide 60 (5, 10, 15, 20, 30, 60)")
+    trig = cfg.get("unmetered_trigger") or house
+    band = float(cfg.get("unmetered_deadband_w", 10))
+    keep = int(cfg.get("unmetered_keep_days", 10))
     out = []
 
     # house untracked: house minus every plug (and, for plugs with fallback: true, the detector's estimate of the
@@ -60,61 +89,82 @@ def build(cfg, src):
     fbs = ["sensor." + p["entity"].split(".", 1)[-1] + "_fallback" for p in plugs if p.get("fallback")]
     out.append(sensor("House untracked power", "house_untracked_power", "mdi:help-circle-outline",
                       "{%- set ns = namespace(t=0) -%}\n" + SUM("t", [p["entity"] for p in plugs] + fbs, absl) +
-                      "\n{{ (%s - ns.t) | round(0) }}" % W(house),
+                      "\n{{ %s }}" % RND("(%s - ns.t)" % W(house), step),
                       "{{ has_value('%s') }}" % house,
                       "House use minus everything with its own meter."))
 
     if m.get("grid_power"):
         out.append(sensor("Grid power import", "grid_power_import", "mdi:transmission-tower",
                           "{{ %s | round(0) }}" % W(m["grid_power"], m.get("grid_sign", 1)),
-                          "{{ has_value('%s') }}" % m["grid_power"], "Positive = buying from the grid."))
+                          "{{ has_value('%s') }}" % m["grid_power"], "Positive = buying from the grid.", live=True))
 
     gp = m.get("grid_phase_power") or {}
     gs = m.get("grid_phase_sign", 1)
     for ph in phases:
         P = ph.upper()
         if len(phases) == 1:
-            state = "{{ ([0, %s] | max) | round(0) }}" % W(house)
+            setup = ""
+            expr = "([0, %s] | max)" % W(house)
             avail = "{{ has_value('%s') }}" % house
             note = "Single phase: the whole house."
         else:
-            state = ("{%- set ns = namespace(g=0) -%}\n" + SUM("g", [gp[x] for x in phases]) +
-                     "\n{%%- set mine = %s -%%}\n{%%- set house = %s -%%}\n"
-                     "{{ ([0, mine + (house - %d * ns.g) / %d] | max) | round(0) }}"
-                     % (W(gp[ph], gs), W(house), gs, len(phases)))
+            setup = (SUM("g", [gp[x] for x in phases]) + "\n{%%- set mine = %s -%%}\n{%%- set house = %s -%%}\n"
+                     % (W(gp[ph], gs), W(house)))
+            expr = "([0, mine + (house - %d * ns.g) / %d] | max)" % (gs, len(phases))
             avail = "{{ " + " and ".join(["has_value('%s')" % house] + ["has_value('%s')" % gp[x] for x in phases]) + " }}"
             note = ("Grid on phase %s + an equal share of what solar and battery supply, built from the house reading so "
                     "the phases always add up to the house total." % P)
-        out.append(sensor("Phase %s load" % P, "phase_%s_load" % ph, "mdi:sine-wave", state, avail, note))
+        out.append(sensor("Phase %s load" % P, "phase_%s_load" % ph, "mdi:sine-wave",
+                          "{%- set ns = namespace(g=0) -%}\n" + setup + "{{ %s }}" % RND(expr, step), avail, note))
 
         mine = [p for p in plugs if str(p.get("phase", "a")).lower() == ph]
+        keepold = ""
+        if band > 0:
+            keepold = ("{%%- set old = this.state | float(none) if this is defined and this.state is defined else none -%%}\n"
+                       "{%%- if old is not none and (new - old) | abs < %g and this.last_changed is defined\n"
+                       "      and (now() - this.last_changed).total_seconds() < 60 -%%}{{ old | int }}\n"
+                       "{%%- else -%%}{{ new }}{%%- endif -%%}" % band)
         out.append(sensor("Phase %s unmetered" % P, "phase_%s_unmetered" % ph, "mdi:help-circle-outline",
-                          "{%- set ns = namespace(t=0) -%}\n" + SUM("t", [p["entity"] for p in mine], absl) +
-                          "\n{{ ([0, states('sensor.phase_%s_load') | float(0) - ns.t] | max) | round(0) }}" % ph,
-                          "{{ has_value('sensor.phase_%s_load') }}" % ph,
+                          # the load is worked out here too (not read from phase X load, which is on the display
+                          # timer) so the detector still sees every step as it happens
+                          "{%- set ns = namespace(g=0, t=0) -%}\n" + setup + "{%%- set load = %s -%%}\n" % expr +
+                          SUM("t", [p["entity"] for p in mine], absl) +
+                          "\n{%%- set new = %s -%%}\n" % RND("([0, load - ns.t] | max)", step) +
+                          (keepold or "{{ new }}"),
+                          avail,
                           "Input for the appliance detector: phase %s load minus plugs on phase %s (%s)."
-                          % (P, P, ", ".join(p.get("name", p["entity"]) for p in mine) or "none")))
+                          % (P, P, ", ".join(p.get("name", p["entity"]) for p in mine) or "none"),
+                          live=[trig] + [p["entity"] for p in mine]))
         out.append(sensor("Phase %s untracked" % P, "phase_%s_untracked" % ph, "mdi:help-circle-outline",
                           "{%%- set det = states.sensor | selectattr('attributes.detected', 'defined')\n"
                           "     | selectattr('attributes.detected', 'eq', true) | selectattr('attributes.phase', 'eq', '%s')\n"
                           "     | map(attribute='state') | map('float', 0) | sum -%%}\n"
-                          "{{ ([0, states('sensor.phase_%s_unmetered') | float(0) - det] | max) | round(0) }}" % (P, ph),
+                          "{{ %s }}" % (P, RND("([0, states('sensor.phase_%s_unmetered') | float(0) - det] | max)" % ph, step)),
                           "{{ has_value('sensor.phase_%s_unmetered') }}" % ph,
                           "What's left on phase %s after plugs and every device the detector recognises there." % P))
 
     if m.get("grid_power") and m.get("solar_power") and m.get("battery_power"):
         out.append(sensor("Battery and inverter losses", "battery_inverter_losses", "mdi:fire",
-                          "{{ ([0, %s + %s - %s - %s] | max) | round(0) }}"
+                          "{{ %s }}" % RND("([0, %s + %s - %s - %s] | max)"
                           % (W(m["grid_power"], m.get("grid_sign", 1)), W(m["solar_power"]),
-                             W(m["battery_power"], m.get("battery_sign", 1)), W(house)),
+                             W(m["battery_power"], m.get("battery_sign", 1)), W(house)), step),
                           "{{ has_value('%s') and has_value('%s') and has_value('%s') }}"
                           % (m["grid_power"], m["battery_power"], house),
                           "Conversion losses and standby: grid + solar - battery charging - house."))
 
-    sensors = []
-    for d, _c in out:
-        sensors.append(d)
-    pkg = {"template": [{"sensor": sensors}]}
+    sensors = [d for d, _c, _l in out]
+    live = [d for d, _c, l in out if l is True or (l is False and not every)]
+    timed = [d for d, _c, l in out if l is False and every]
+    pkg = {"template": [{"sensor": live}]}
+    for d, _c, l in out:
+        if isinstance(l, list):   # its own trigger block: once per reading of these entities
+            pkg["template"].append({"triggers": [{"trigger": "state", "entity_id": l, "to": None},
+                                                 {"trigger": "homeassistant", "event": "start"}],
+                                    "sensor": [d]})
+    if timed:
+        pkg["template"].append({"triggers": [{"trigger": "time_pattern", "seconds": "/%d" % every},
+                                             {"trigger": "homeassistant", "event": "start"}],
+                                "sensor": timed})
     if cfg.get("create_energy_sensors", True):
         integ = []
         for ph in phases:
@@ -127,6 +177,16 @@ def build(cfg, src):
                           "name": "Battery and inverter losses energy", "unique_id": "battery_inverter_losses_energy",
                           "unit_prefix": "k", "round": 3, "method": "left", "max_sub_interval": {"minutes": 1}})
         pkg["sensor"] = integ
+    if keep > 0:
+        pkg["automation"] = [{
+            "id": "energy_monitoring_trim_unmetered",
+            "alias": "Energy monitoring: trim phase unmetered history",
+            "description": "Keeps %d days of the detector's every-reading input; the recorder's 5-minute and hourly "
+                           "statistics cover older periods." % keep,
+            "triggers": [{"trigger": "time", "at": "03:40:00"}],
+            "actions": [{"action": "recorder.purge_entities",
+                         "target": {"entity_id": ["sensor.phase_%s_unmetered" % ph for ph in phases]},
+                         "data": {"keep_days": keep}}]}]
     class D(yaml.SafeDumper):
         pass
 

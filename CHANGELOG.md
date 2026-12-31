@@ -3,6 +3,62 @@
 The detector was built and tested live over a few days in November 2026. Each step was a response to a real
 mistake in the house. See docs/LEARNINGS.md for why.
 
+
+## 2026-12-31: grid line ignores the battery's balancing wobble
+- The Hub's grid line (`sensor.hub_grid`) flickered "Buying 0.3 kW" / "Selling 0.3 kW" while the battery was
+  holding the grid at zero: it lags load changes by a second or two and the phases offset each other (one phase
+  buying 0.34 kW while another sells 0.31 kW nets to zero on the meter). While the battery is between 10% and 99%
+  it now only says Buying/Selling past 0.5 kW and shows "Balanced" in between ("Idle" under 0.05 kW). Full or
+  nearly empty, when the battery can't balance, the old 0.05 kW threshold applies.
+- Repo renamed from energy_monitoring to ha-home-energy (file names inside Home Assistant are unchanged).
+
+## 2026-12-31: realistic morning run-out time
+
+- The Nest Hub's morning run-out time (6am to the free window) is now simulated in 5-minute steps by
+  `sensor.hub_battery_outlook`, updated every minute. It uses the house's recent base load, the new
+  `nest_hub.morning_loads` (pool pump, heat pump ... from their usual start) and the Solcast forecast scaled to
+  how today's solar is tracking. Before, it spread the planner's morning kWh evenly, which on 31 Dec said
+  "runs out 8:40am" when the battery was lasting to about 10:45-11.
+- New attributes on `sensor.hub_battery_outlook`: `spare_kwh`, `close`, `base_kw`, `solar_ratio`.
+- The light says STOP whenever less than `nest_hub.stop_margin_kwh` (default 2 kWh: the worst miss in a backtest of 11 mornings was
+  2.6 kWh at 8am and 1.0 kWh at 10:25). Only a quarter of spare morning solar (`morning_surplus_share`) counts
+  as charging: solar-soaking loads such as an early hot water run take the rest would be left at the free
+  window, not only when the battery runs out ("Only 0.3 kWh spare by 11am"), and shows no ticks then.
+
+## 2026-12-30: smaller database
+- The 9 phase sensors were 39% of the recorder's 102 million state rows a month (~2 rows a second each): rounded
+  to 1 W from a 2 s meter, nearly every reading was a new value.
+- Every power sensor the generator makes is now rounded to `power_step_w` (default 10 W; the detector ignores
+  steps under 60 W). Phase X load, Phase X untracked, House untracked power and Battery and inverter losses are now
+  trigger-based templates worked out every `display_update_seconds` (default 15 s) and at start-up.
+- Phase X unmetered stays live: it now works out the phase load itself rather than reading Phase X load, which is
+  on the timer. Same values as before to within 5 W (checked against live states).
+- `grid_buying_unseen_by_sigen` (grid_check.yaml) rounded to 10 W as well.
+- Phase X unmetered was still ~1.1 rows a second for a meter that reads every 2-3 s: the template re-rendered after
+  each of the 4 meter readings arrived one by one, so two of every three values were half-updated (old grid phase,
+  new house reading) and gone within 0.5 s - and the detector's pulse and fast-step watchers saw them too. It is now
+  a trigger-based template worked out when the house reading (the last to arrive in 98% of polls) or a plug on
+  that phase updates (`unmetered_trigger`), holds its value until it moves 10 W (`unmetered_deadband_w`) or a
+  minute passes, and a nightly recorder.purge_entities keeps 10 days of it (`unmetered_keep_days`).
+- Replay of 23-30 Dec through the engine (5 s ticks): 83-90% fewer rows; phase kWh identical (within 0.1%); devices
+  shift as the half-updated readings go - kettle +10%, downstairs fridge +10%, oven -7%, toaster +5%, most others
+  within 3%. A 20 W deadband cut 90-96% but moved the kettle/toaster/oven 16-22%, so the default is 10 W.
+
+## 2026-12-28: plug fallback measures the device from the phase
+- The fallback used the size of the step the device switched on with, so a heat pump that ramped up after its
+  Sonoff dropped off left 150-200 W in Phase A untracked (noon-2pm 26 Dec: fallback 2921 W flat, phase rising to
+  4.9 kW), and a plug flapping on and off faster than the engine confirms a step left the whole 1.5-3 kW untracked
+  (11:10-11:35 26 Dec).
+- Now, while the plug reports, the detector keeps the median of the last minute of "everything else on the phase"
+  (unmetered reading minus detected devices and unexplained loads). While it's offline the device is the reading
+  minus that background and whatever else the engine has running, every tick, capped at 1.5x its highest running
+  watts. With no switch-on put down to it, it must reach 30% of its running watts to count (so the background
+  moving isn't a phantom device). Restarted while offline with no background yet: the old step method.
+- New attributes on sensor.<plug>_fallback: `background_w`, `measured_from` (phase / step).
+- Simulated (stubbed harness): follows a 2750 -> 2930 W ramp, holds through offline/online/offline flapping, 0 when
+  the device stops, ignores a 120 W background rise; one 5 s tick capped at 1.5x when a kettle switched on before the
+  engine confirmed it.
+
 ## 2026-12-28: type labels, Type column, running dot, blank phase card
 - Type labels renamed: "heater-type" -> **resistive**, "motor-type" -> **motor** (electronic and mixed unchanged).
   The old name misled: a power factor near 1 also means an inverter drive with power-factor correction, so a

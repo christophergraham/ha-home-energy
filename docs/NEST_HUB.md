@@ -21,7 +21,7 @@ hours, the default) or a live-price retailer such as Amber (see [Live prices](#l
 |---|---|---|
 | GO | 11am–2pm (free power), or exporting over 1.5 kW of spare solar with the battery at 95%+ (not the battery being sold), or running all the loads together would buy at most about 50c of power before 11am | "Enough battery for all of these", all ✓ |
 | CAUTION | Only when running everything would cost more than that: the battery lasts until 11am, but not with every load added | ✓ green for loads that fit, ✗ yellow for a load that would buy more than about 50c |
-| STOP | Only when the battery **will run out** before 11am, or already has | "Battery runs out ~3:40am" / "Battery empty, buying from grid" |
+| STOP | When the battery would have less than `stop_margin_kwh` (default 2 kWh) left at 11am, will run out, or already has | "Only 0.3 kWh spare by 11am" / "Battery runs out ~10:45am" / "Battery empty, buying from grid", all ✗ |
 
 (Times here are for the default tariff; with live prices "11am" becomes the next cheap interval: see
 [Live prices](#live-prices-amber-and-similar).)
@@ -29,13 +29,19 @@ hours, the default) or a live-price retailer such as Amber (see [Live prices](#l
 The calculation: battery energy above the reserve, minus what the house needs until the free window at 11am.
 The need is the night, aircon and morning estimate from a battery planner (`input_text.battery_plan_breakdown`,
 text like `night 7.8 + aircons 0.0 + morning 0.7 kWh`). Without a planner, it assumes 14 / 2 / 2 kWh.
+From 6am to 11am, `sensor.hub_battery_outlook` instead simulates the morning in 5-minute steps, every minute:
+the house's recent base load (without the morning loads, smoothed over about 6 minutes), each of
+`nest_hub.morning_loads` from its usual start (or at its current draw if it's already running), and solar from
+the Solcast forecast scaled by how today is tracking (the lower of today so far and right now). Its attributes:
+`spare_kwh` (left at 11am, negative = short), `close` (under the STOP margin), `base_kw`, `solar_ratio`.
 Battery losses are counted once (5%, on both the house's need and the appliances), and a load still "fits" if
 it would leave the house short by up to 0.8 kWh, about 50c at peak price: that isn't worth a warning. While the
 battery is charging, half the current charge rate is counted until 11am in the morning, or until 5pm in the
 afternoon. Each load's kWh is the 80th percentile of a day of use from its smart plug (washer 1.1, dryer 2.2,
 dishwasher 1.5). Change them to your own.
 
-Why STOP only means "runs out": early versions showed CAUTION or STOP whenever the battery was near its
+STOP when it's close (31 Dec 2026, user): within 2 kWh of running out, STOP discourages turning anything on;
+a little use then tips it over. Change `stop_margin_kwh` to taste. Earlier, STOP only meant "runs out" because early versions showed CAUTION or STOP whenever the battery was near its
 "sell down to" level. That made people stop using things even though the battery would comfortably last
 the night. The power the light protects is battery that would otherwise be sold for a few cents.
 
@@ -155,6 +161,9 @@ Leave out `bill_check.yaml` and `bill_check_alert.yaml` (they check a GloBird bi
    - `tariff`: free, peak, feed-in and super-export hours and prices, the daily supply and any daily credit.
    - `extra_alerts`: your own lines for the alert strip, each a Jinja test and the text to show, e.g. a NAS
      that has stopped answering.
+   - `extra_tips`: green advice lines, each a Jinja test, a text (itself a template, so it can show live values)
+     and an optional icon, e.g. "open the windows" when it's cooler outside. The first true tip shows in the
+     alert strip's place, only while there are no alerts.
    Put your entity names in the top-level `rename:` (template entity → yours) for everything in the table
    above that differs, and your phone in `notify:`.
 2. **Say what to install.** Under `install:`, add the packages `nest_hub`, `nest_hub_theme`,

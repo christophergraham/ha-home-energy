@@ -66,6 +66,17 @@ DEFAULTS = {
     "rename": {},                        # {entity id in the template: your entity id}
     # extra lines in the alert strip: {when: a Jinja test (no braces), text: what to show}
     "extra_alerts": [],
+    "extra_tips": [],
+    # 31 Dec 2026: loads that start on their own timers in the morning, for the run-out time (fixed tariff).
+    # Each: {name, power: W sensor, kw: typical draw, from: "HH:MM" usual start, optional fallback: W sensor
+    # used while the power sensor is unavailable, switch: off = not running, hold: input_boolean, on = held off}.
+    # A load already drawing 200 W or more counts at its current draw until the free window.
+    "morning_loads": [],
+    # the light says STOP when the battery would have less than this left (kWh) at the start of the free window.
+    # 2 kWh: the worst morning miss in the 31 Dec 2026 backtest was 2.6 kWh at 8am (1 of 11), 1.0 at 10:25
+    "stop_margin_kwh": 2.0,
+    # share of spare morning solar counted as charging the battery (the rest goes to solar-soaking loads)
+    "morning_surplus_share": 0.25,
 }
 
 
@@ -121,6 +132,65 @@ LIVE_RUNWAY = (
     "{%- set socp = [100, soc + ([0, bnow] | max) * 0.5 * h16 / cap * 100] | min if cap > 0 else soc -%}")
 
 
+# 31 Dec 2026 (user): the morning (6am to the free window) run-out simulation, shared by sensor.hub_battery_outlook's
+# state and attributes. Needs m, soc and cap set before it; reads the sensor's own last base_kw (`this`), so it must
+# be rendered in a trigger-based template that updates every minute. Sets base (kW: the house without the
+# morning loads, smoothed over ~6 minutes so a kettle doesn't swing it), sr (solar vs the Solcast forecast, from
+# the lower of today so far and right now, 0.1-1.2) and sim.e (kWh left at the free window, negative = short),
+# sim.out ('ok' or the run-out time). Steps of 5 minutes; battery losses 5% each way. Only morning_surplus_share of
+# spare solar is counted as charging: solar-soaking loads (an early hot water run ...) take most of it (31 Dec 2026
+# backtest of 11 mornings against the battery level at 11am: 0.25 kept the worst miss to 1 kWh at 10:25, 2.6 at 8am).
+MORNING_SIM = (
+    "{%- set rsv = states('input_number.battery_reserve_soc') | float(10) -%}"
+    "{%- set pvn = states('sensor.sigen_plant_pv_power') | float(0) -%}"
+    "{%- set house = states('sensor.sigen_plant_consumed_power') | float(0) -%}"
+    "{%- set ml = namespace(known=0.0, l=[]) -%}"
+    "{%- for x in @MORNING_LOADS@ -%}"
+    "{%- set w = states(x.p) | float(0) if has_value(x.p) else (states(x.fb) | float(0) if x.fb else 0) -%}"
+    "{%- set skip = (x.hold and is_state(x.hold, 'on')) or (x.sw and is_state(x.sw, 'off')) -%}"
+    "{%- set ml.known = ml.known + w / 1000 -%}"
+    "{%- set ml.l = ml.l + [{'now': none if skip or w < 200 else w / 1000, 'kw': 0 if skip else x.kw, 'from': x.f}] -%}"
+    "{%- endfor -%}"
+    "{%- set raw = [0.3, house - ml.known] | max -%}"
+    "{%- set old = this.attributes.base_kw | float(none) if this is defined and this.attributes is defined and this.attributes.base_kw is defined else none -%}"
+    "{%- set base = raw if old is none else old * 0.85 + raw * 0.15 -%}"
+    "{%- set fc = state_attr('sensor.solcast_pv_forecast_forecast_today', 'detailedForecast') or [] -%}"
+    "{%- set so = namespace(fsofar=0.0, fnow=none, sl=[]) -%}"
+    "{%- for f in fc -%}{%- set st = f.period_start | as_datetime -%}{%- set kw = f.pv_estimate | float(0) -%}"
+    "{%- if st + timedelta(minutes=30) <= now() -%}{%- if (st | as_local).hour >= 5 -%}{%- set so.fsofar = so.fsofar + kw * 0.5 -%}{%- endif -%}"
+    "{%- else -%}{%- if st <= now() -%}{%- set so.fsofar = so.fsofar + kw * (now() - st).total_seconds() / 3600 -%}{%- set so.fnow = kw -%}{%- endif -%}"
+    "{%- set so.sl = so.sl + [[as_timestamp(st), kw]] -%}{%- endif -%}{%- endfor -%}"
+    "{%- set got = states('sensor.daily_solar_energy') | float(0) -%}"
+    "{%- set re = (got + 0.2) / (so.fsofar + 0.2) -%}"
+    "{%- set rn = (pvn + 0.2) / (so.fnow + 0.2) if so.fnow is not none else re -%}"
+    "{%- set sr = [0.1, [1.2, [re, rn] | min] | min] | max -%}"
+    "{%- set full = (100 - rsv) / 100 * cap -%}"
+    "{%- set sim = namespace(e=[0, (soc - rsv) / 100 * cap] | max, out='ok') -%}"
+    "{%- set steps = [0, ((@FREE_FROM_MIN@ - m) / 5) | round(0, 'ceil') | int] | max -%}"
+    "{%- for i in range(steps) -%}{%- set mt = m + 5 * i -%}{%- set ts = as_timestamp(now()) + 300 * i -%}"
+    "{%- set ld = namespace(kw=base, pv=pvn) -%}"
+    "{%- for x in ml.l -%}{%- set ld.kw = ld.kw + (x.now if x.now is not none else (x.kw if mt >= x['from'] else 0)) -%}{%- endfor -%}"
+    "{%- if so.sl | count > 0 -%}{%- set ld.pv = 0 -%}{%- for f in so.sl -%}{%- if f[0] <= ts < f[0] + 1800 -%}{%- set ld.pv = f[1] * sr -%}{%- endif -%}{%- endfor -%}{%- endif -%}"
+    "{%- set net = ld.kw - ld.pv -%}"
+    "{%- set sim.e = (sim.e - net / 0.95 / 12) if net > 0 else ([full, sim.e - net * 0.95 * @SURPLUS_SHARE@ / 12] | min) -%}"
+    "{%- if sim.e <= 0 and sim.out == 'ok' -%}{%- set sim.out = (now() + timedelta(minutes=5 * i + 5)).strftime('%-I:%M%p') | lower -%}{%- endif -%}"
+    "{%- endfor -%}")
+
+
+def hhmm(x):
+    h, _, mm = str(x).partition(":")
+    return int(h) * 60 + int(mm or 0)
+
+
+def morning_loads_jinja(loads):
+    out = []
+    for l in loads or []:
+        q = lambda k: "'%s'" % str(l.get(k) or "").replace("'", "")
+        out.append("{'p': %s, 'fb': %s, 'sw': %s, 'hold': %s, 'kw': %s, 'f': %d}" % (
+            q("power"), q("fallback"), q("switch"), q("hold"), num(float(l["kw"])), hhmm(l["from"])))
+    return "[" + ", ".join(out) + "]"
+
+
 def meter(c, key):
     """(entity, factor) for a meter: factor = sign / 1000 for W."""
     m = c["meters"][key]
@@ -171,6 +241,21 @@ def alerts_jinja(alerts):
     for a in alerts or []:
         text = str(a["text"]).replace("\\", "").replace("'", "\\'")
         out += "{%%- if %s -%%}{%%- set al.l = al.l + ['%s'] -%%}{%%- endif -%%}\n" % (a["when"].strip(), text)
+    return json.dumps(out, ensure_ascii=False)[1:-1]
+
+
+def tips_jinja(tips):
+    """The config's extra_tips as Jinja: a green line in the alert strip's place, above the inside/pool/today line,
+    for the first tip whose test is true. Only while there are no alerts (the strip has room for one line). Unlike
+    an alert, the text is a template, so it can show live values (added 30 Dec 2026)."""
+    out = "{%- set tip = namespace(shown=al.l | count > 0) -%}"
+    for t in tips or []:
+        icon = t.get("icon", "mdi:lightbulb-on-outline")
+        out += ("{%% if not tip.shown and (%s) %%}{%% set tip.shown = true %%}\n## <font color=\"#81c995\">"
+                "<ha-icon icon=\"%s\"></ha-icon> %s</font>\n\n{%% endif -%%}"
+                % (" ".join(t["when"].split()), icon, str(t["text"]).strip()))
+    if not tips:
+        return ""
     return json.dumps(out, ensure_ascii=False)[1:-1]
 
 
@@ -227,10 +312,15 @@ def build(config_path=None):
     vals = values(c)
     live_values(c, vals)
     vals["EXTRA_ALERTS"] = alerts_jinja(c.get("extra_alerts"))
+    vals["EXTRA_TIPS"] = tips_jinja(c.get("extra_tips"))
+    vals["STOP_MARGIN"] = num(float(c.get("stop_margin_kwh", 2.0)))
     out = []
     for name, is_json in (("nest_hub_view.json", True), ("nest_hub.yaml", False)):
         text = select(open(os.path.join(ROOT, "templates", name), encoding="utf-8").read(), mode)
         text = text.replace("@LIVE_RUNWAY@", LIVE_RUNWAY)
+        sim = MORNING_SIM.replace("@MORNING_LOADS@", morning_loads_jinja(c.get("morning_loads"))).replace(
+            "@SURPLUS_SHARE@", num(float(c.get("morning_surplus_share", 0.25))))
+        text = text.replace("@MORNING_SIM@", json.dumps(sim)[1:-1] if is_json else sim)
         text = apply_meters(fill(text, vals, rename), c, is_json)
         out.append(text)
     return json.loads(out[0]), out[1]
