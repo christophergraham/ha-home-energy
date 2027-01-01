@@ -162,7 +162,9 @@ Leave out `bill_check.yaml` and `bill_check_alert.yaml` (they check a GloBird bi
 1. **Describe your screen in the config** (`config/energy_monitoring.yaml`; see the README's Install section
    for the config and tools). Fill in the `nest_hub:` section (copy it from `config/energy_monitoring.example.yaml`):
    - `loads`: the appliances the light checks, with kWh per run. The 80th percentile of a day's use from
-     each one's smart plug works well.
+     each one's smart plug works well. Add `power:` (the plug's W sensor) and the screen shows it in blue with a turning-arrows icon while that
+     appliance draws over `running_w` (default 5 W) and for 10 minutes after. A running appliance is no longer
+     offered as a choice, and what its run still needs is kept back from the others.
    - `tariff`: free, peak, feed-in and super-export hours and prices, the daily supply and any daily credit.
    - `extra_alerts`: your own lines for the alert strip, each a Jinja test and the text to show, e.g. a NAS
      that has stopped answering.

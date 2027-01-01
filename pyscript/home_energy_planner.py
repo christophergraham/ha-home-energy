@@ -24,6 +24,9 @@ How the 9pm-to-free-window forecast performs (each can be clicked for its histor
   sensor.night_use_actual         what that night really used
   sensor.night_use_miss           forecast - used (+ = forecast too high); average_miss_7 / _30 in its attributes
 
+Inputs missing for a moment: the last good forecast stays, with its `updated` time and the reason in `error`, for up to
+20 minutes; then the sensor is unavailable. It tries again every minute until it works.
+
 Settings: the planner: section of /config/energy_monitoring.yaml (capacity_kwh, reserve_soc, nights_short_pct, loads, temperature,
 states: what the loads' own controllers say, sessions: hours a load runs once it is switched on, sessions_status: a sensor
 whose `sessions` attribute says when each of those runs began).
@@ -37,6 +40,8 @@ SENSOR = "sensor.energy_forecast"
 UNIT = {"W": 0.001, "kW": 1.0, "MW": 1000.0}
 BAD = (None, "", "unavailable", "unknown")
 HISTORY_DAYS = 125
+KEEP_MINUTES = 20    # inputs missing (a network dropout): the last good forecast stands this long
+LAST = {}            # that forecast: state, attributes, when
 ROWS = {}            # hour start (local) -> {signal: hourly mean}; filled once, then only new hours are fetched
 
 
@@ -261,6 +266,17 @@ def _publish_night(n):
             average_miss_30=n["avg30"]))
 
 
+@time_trigger("cron(* * * * *)")
+def energy_forecast_retry():
+    """After a failed run: again each minute instead of waiting for the next five."""
+    try:
+        failed = state.get(SENSOR) in BAD or (state.getattr(SENSOR) or {}).get("error")
+    except Exception:
+        return
+    if failed:
+        energy_forecast_update()
+
+
 @time_trigger("startup", "cron(2-57/5 * * * *)")
 @service
 def energy_forecast_update():
@@ -323,8 +339,12 @@ def energy_forecast_update():
             "updated": now_aw.isoformat(), "error": None,
             "unit_of_measurement": "kWh", "friendly_name": "Energy forecast", "icon": "mdi:crystal-ball"}
         state.set(SENSOR, round(spare, 1), attrs)
+        LAST.update({"state": round(spare, 1), "attrs": attrs, "at": now_aw})
         _publish_night(fc["night"])
     except Exception as e:
         log.warning("energy forecast: %s" % e)
+        if LAST and (now_aw - LAST["at"]).total_seconds() < KEEP_MINUTES * 60:
+            state.set(SENSOR, LAST["state"], dict(LAST["attrs"], error=str(e)))     # `updated` still says how old it is
+            return
         state.set(SENSOR, "unavailable", {"error": str(e), "updated": now_aw.isoformat(),
                                           "friendly_name": "Energy forecast", "icon": "mdi:crystal-ball"})

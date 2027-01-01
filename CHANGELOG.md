@@ -4,6 +4,10 @@ The detector was built and tested live over a few days in November 2026. Each st
 mistake in the house. See docs/LEARNINGS.md for why.
 
 
+## 2027-01-01: the light knows what is already running
+- Nest Hub: a load with a `power:` sensor shows in blue with a turning-arrows icon while it runs and is no longer one of the choices. What its run still
+  needs is kept back from the others. Each gets a `binary_sensor.<name>_running` (on over 5 W, off after 10 quiet minutes).
+
 ## 2026-12-31: a better forecast engine, replacing the first one
 - `tools/planner/forecast.py` rewritten; the first engine is gone. Each part was chosen by swapping it alone in a back
   test (15 Sep-30 Dec): people = the recent profile blended with similar days; loads = the house's own rules, past run
@@ -32,6 +36,7 @@ mistake in the house. See docs/LEARNINGS.md for why.
   weeks of 5-minute data it missed by about half as much as carrying the 5-minute average on to the end of the window.
 - `sensor.hub_battery_outlook` (6-11am run-out, `close`) answers from the forecast too; its own simulation is the fallback.
   90 mornings: the forecast missed by 0.65 kWh at 6am and 0.31 at 9am, with one false "close" from 6am to 10am.
+- A network dropout no longer blanks the forecast: the last good one stands for up to 20 minutes and it retries every minute.
 - A safety margin learnt every day from its own misses, set by `planner: nights_short_pct` (default 3). The sensor's
   state is now what can be spared after that margin.
 - Installed as `pyscript/modules/home_energy_forecast.py` (needs numpy, included in Home Assistant). The script reads

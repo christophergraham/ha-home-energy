@@ -252,7 +252,7 @@ template:
           close: "{{ false }}"
 [[/LIVE]]
 
-  - sensor:
+@LOAD_SENSORS@  - sensor:
       - name: Hub paid grid
         unique_id: hub_paid_grid
         icon: mdi:cash

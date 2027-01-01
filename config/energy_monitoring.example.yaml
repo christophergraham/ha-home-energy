@@ -126,6 +126,7 @@ nest_hub:
     - {name: Washer, kwh: 1.1}
     - {name: Dryer, kwh: 2.2}
     - {name: Dishwasher, kwh: 1.5}
+    # add the plug's W sensor to show on the screen when it is running: power: sensor.dishwasher_power (running_w: 5)
   # Loads on their own timers in the morning (pool pump, heat pump ...): the run-out time counts each from its
   # usual start until the free window (fixed tariff). A load already drawing 200 W+ counts at its current draw.
   # Optional per load: fallback (W sensor while the power sensor is unavailable), switch (off = not running),

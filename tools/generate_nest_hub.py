@@ -27,7 +27,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
 
 DEFAULTS = {
-    # kWh per run: the 80th percentile of a day's use from each appliance's smart plug works well
+    # kWh per run: the 80th percentile of a day's use from each appliance's smart plug works well. With
+    # `power:` (the plug's W sensor) the light shows "running" while it draws over `running_w` (default 5 W)
     "loads": [{"name": "Washer", "kwh": 1.1}, {"name": "Dryer", "kwh": 2.2}, {"name": "Dishwasher", "kwh": 1.5}],
     "tariff": {
         "supply": 1.815,                 # $ per day
@@ -191,6 +192,28 @@ def morning_loads_jinja(loads):
     return "[" + ", ".join(out) + "]"
 
 
+def load_slug(l):
+    return re.sub(r"[^a-z0-9]+", "_", l["name"].lower()).strip("_")
+
+
+def load_sensors(loads):
+    """A "<name> running" binary sensor for each load with a `power:` sensor. It stays on for 10 minutes after the
+    draw stops (pauses in a cycle), and keeps its last state while the plug can't be read."""
+    out = []
+    for l in loads:
+        if l.get("power"):
+            out.append("""      - name: %s running
+        unique_id: hub_%s_running
+        default_entity_id: binary_sensor.%s_running
+        device_class: running
+        delay_off: "00:10:00"
+        state: >-
+          {%%- set p = '%s' -%%}
+          {{ states(p) | float(0) > %s if has_value(p) else is_state('binary_sensor.%s_running', 'on') }}
+""" % (l["name"], load_slug(l), load_slug(l), l["power"], num(float(l.get("running_w", 5))), load_slug(l)))
+    return "  - binary_sensor:\n" + "".join(out) + "\n" if out else ""
+
+
 def meter(c, key):
     """(entity, factor) for a meter: factor = sign / 1000 for W."""
     m = c["meters"][key]
@@ -219,7 +242,9 @@ def values(c):
     cr = t.get("credit") or {"amount": 0, "hours": [0, 0], "max_import_kwh_per_hour": 0}
     sell = se["hours"] if se.get("price") else fe["hours"]
     return {
-        "LOADS": "[" + ", ".join("('%s', %s)" % (l["name"].replace("'", ""), num(float(l["kwh"]))) for l in c["loads"]) + "]",
+        "LOADS": "[" + ", ".join("('%s', %s, '%s')" % (l["name"].replace("'", ""), num(float(l["kwh"])),
+                                                 "binary_sensor.%s_running" % load_slug(l) if l.get("power") else "")
+                           for l in c["loads"]) + "]",
         "FREE_FROM": f0, "FREE_TO": f1, "FREE_FROM_MIN": f0 * 60, "MORNING_MIN": max(60, (f0 - 6) * 60),
         "FREE_FROM_LABEL": hour_label(f0), "FREE_TO_LABEL": hour_label(f1), "FREE_CAP": t.get("free_cap_kwh") or 9999,
         "FREE_OVER": num(t["free_over_cap_price"] if t.get("free_over_cap_price") is not None else t["shoulder"]),
@@ -317,7 +342,7 @@ def build(config_path=None):
     out = []
     for name, is_json in (("nest_hub_view.json", True), ("nest_hub.yaml", False)):
         text = select(open(os.path.join(ROOT, "templates", name), encoding="utf-8").read(), mode)
-        text = text.replace("@LIVE_RUNWAY@", LIVE_RUNWAY)
+        text = text.replace("@LIVE_RUNWAY@", LIVE_RUNWAY).replace("@LOAD_SENSORS@", load_sensors(c["loads"]))
         sim = MORNING_SIM.replace("@MORNING_LOADS@", morning_loads_jinja(c.get("morning_loads"))).replace(
             "@SURPLUS_SHARE@", num(float(c.get("morning_surplus_share", 0.25))))
         text = text.replace("@MORNING_SIM@", json.dumps(sim)[1:-1] if is_json else sim)
