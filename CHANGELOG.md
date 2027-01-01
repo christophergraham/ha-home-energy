@@ -4,6 +4,11 @@ The detector was built and tested live over a few days in November 2026. Each st
 mistake in the house. See docs/LEARNINGS.md for why.
 
 
+## 2027-01-02: a shaded morning no longer marks the whole day's solar down
+- `forecast.py` scaled the rest of today's solar by how the morning had gone, measured against an unshaded forecast. Over 121 days
+  that made every hour's solar forecast worse or no better (rest of day at 8am: average miss 15.2 kWh with it, 7.8 without), so it
+  is gone. The battery's low point and the selling back test are unchanged in the afternoon and evening, better from 8 to 10am.
+
 ## 2027-01-01: the light knows what is already running
 - Nest Hub: a load with a `power:` sensor shows in blue with a turning-arrows icon while it runs and is no longer one of the choices. What its run still
   needs is kept back from the others. Each gets a `binary_sensor.<name>_running` (on over 5 W, off after 10 quiet minutes).

@@ -10,7 +10,7 @@ Each of the next 24 hours is the sum of
             same state, how much energy past runs took, and what their controllers say now (states)
   aircon    what past days did next from the same time of day and aircon level; in the daytime blended with "running
             now fades out"
-  solar     Solcast's day total, corrected by how forecasts have turned out and by how today is tracking; mornings by
+  solar     Solcast's day total, corrected by how forecasts have turned out; mornings by
             this roof's measured shape
 and is run through a battery simulation (no selling). safe_margin() is what to hold on top, learnt from the
 forecaster's own past misses so that the battery lasts on `aim` of nights (97%). Cost alone would say 82% (a kWh
@@ -387,19 +387,14 @@ def solar(D, i, c, H):
         if not f["have"].any() or np.where(f["have"], 0.0, shape).sum() <= 0:
             return f["p50"] * share
         return np.where(f["have"], f["p50"] * share, rest(f)) if shape.sum() > 0 else f["h50"]
-    today = D.sol.get(now.date())
-    track = None
-    if today:
-        due = float((np.where(today["have"], today["h50"], 0.0) + rest(today))[:D.hours[i]].sum())
-        if due > 2:
-            track = min(1.5, max(0.3, float(np.nansum(s[day0:i])) / due))
+    # the day so far is not used to scale the rest: on 121 days that made every hour's forecast worse
     out, memo = np.zeros(H), {}
     for k in range(H):
         t = now + dt.timedelta(hours=k)
         f = D.sol.get(t.date())
         if f and dt.datetime.combine(t.date() - dt.timedelta(days=1), dt.time(c["solar_known_from"])) <= now:
             if t.date() not in memo:
-                memo[t.date()] = hourly(f) * (track if t.date() == now.date() and track is not None else usual(f))
+                memo[t.date()] = hourly(f) * usual(f)
             out[k] = memo[t.date()][t.hour]
         else:                                                    # no forecast for that day: as yesterday
             j = day0 - 24 + t.hour
